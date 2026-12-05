@@ -72,6 +72,8 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 
 Aralıklar şartnamedeki önerilen aralıkları kapsar. FLAME metre ölçeğindedir; mm değerleri modelin kendi ölçeğinde uygulanır. Fiziksel doğruluk ölçek kalibrasyonuna (kamera odak tahmini) bağlıdır.
 
+**Birim doğrulaması:** `scripts/check_tools_mm.py`, tarayıcının formülüyle her aracı uç değerlerinde uygulayıp ölçer. 3 kişi, 12 araç, 68 ölçümde en büyük birim hatası 0,06 mm. Göz küresi, göz kapağı ve dudaktaki hareket ≤ 0,07 mm. Ayrıntı: [`docs/ARAC_DOGRULAMA.md`](docs/ARAC_DOGRULAMA.md).
+
 ## Klasör yapısı
 
 ```text
