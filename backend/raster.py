@@ -68,3 +68,21 @@ def rasterize(xy: np.ndarray, z: np.ndarray, faces: np.ndarray, H: int, W: int, 
 
     return (fid.reshape(H, W).astype(np.int32), bary.reshape(H, W, 3).astype(np.float32),
             zbuf.reshape(H, W).astype(np.float32))
+
+
+def model_silhouette(verts_np, faces, cam, allowed_f, face_w, raster_side=640):
+    """Modelin dış silüet pikselleri: (üçgen, barisentrik, ağırlık)."""
+    import cv2
+
+    s = raster_side / max(cam.W, cam.H)
+    H, W = round(cam.H * s), round(cam.W * s)
+    xy, z = cam.project(verts_np)
+    fid, bary, _ = rasterize(xy * s, z, faces, H, W)
+    m = (fid >= 0).astype(np.uint8)
+    edge = (m > 0) & (cv2.erode(m, np.ones((3, 3), np.uint8)) == 0)
+    ys, xs = np.nonzero(edge)
+    f = fid[ys, xs]
+    ok = allowed_f[f]
+    f, b = f[ok], bary[ys[ok], xs[ok]]
+    w = face_w[f]
+    return f, b, w
