@@ -40,7 +40,7 @@ Cevap (200):
 ```
 Hata (422): `{"detail": [{"code": "no_face", "file": "x.jpg", "message": "Bu fotoğrafta yüz bulunamadı."}]}`
 
-Uyarı kodları: `no_face`, `blurry`, `wrong_pose`, `missing_pose`, `multiple_faces`, `low_light`, `glasses`.
+Uyarı kodları: `no_face`, `blurry`, `wrong_pose`, `missing_pose`, `multiple_faces`, `low_light`, `unreadable`, `too_many`, `too_large` (`glasses` henüz yok).
 
 ## Backend iç arayüzleri (`backend/app/pipeline.py` bunları sırayla çağırır)
 | Modül | Fonksiyon | Girdi → Çıktı | Sahibi |
@@ -49,6 +49,18 @@ Uyarı kodları: `no_face`, `blurry`, `wrong_pose`, `missing_pose`, `multiple_fa
 | `reconstruction` | `fit(pre)` | → `FitResult` (vertices, faces, uv, kameralar) | reconstruction |
 | `texture` | `bake(pre, fit)` | → RGB doku (H×W×3 uint8) | backend |
 | `export` | `to_glb(fit, texture, path)` | → GLB dosyası | backend |
+
+### Kamera formatı (`FitResult.cameras`, reconstruction üretir, texture tüketir)
+`cameras[view.name] = {"K": 3×3, "R": 3×3, "t": [3]}` (numpy ya da liste)
+- Dünya: metre, Y yukarı, +Z ön. Kamera: OpenCV (x sağ, y aşağı, z ileri).
+- `x_cam = R @ X_world + t`, piksel `u,v = (K @ x_cam)[:2] / z`.
+- K, `preprocessing.load_image` sonrası görüntünün (uzun kenar ≤ 1600 px) piksel koordinatlarındadır.
+- Örnek: yüze tam önden 0,6 m'den bakan kamera: `R = diag(1, -1, -1)`, `t = [0, 0, 0.6]`.
+
+### Poz açıları (`View.yaw`, `View.pitch`, derece)
+- `yaw > 0`: kişi başını **kendi sağına** çevirmiş. Kameraya sol yanağı yaklaşır, sağ yanağı ise görünmez olur.
+- Pozlar: `|yaw| < 15` → front; `25–60` → right45 (yaw>0) / left45 (yaw<0); `> 65` → right90 / left90.
+- `pitch > 0`: baş yukarı kalkık.
 
 ## Dosyalar
 - `shared/nose_tools.json`: 12 aracın tek kaynağı (anahtar, etiket, aralık, referans görünüm).

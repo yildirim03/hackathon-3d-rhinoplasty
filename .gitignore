@@ -37,3 +37,7 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 .env
+
+# profil çıktıları
+*.out
+*.prof
