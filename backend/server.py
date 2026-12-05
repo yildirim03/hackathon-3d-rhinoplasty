@@ -1,6 +1,7 @@
 """FastAPI sunucusu. Çalıştırma: .venv\\Scripts\\python -m uvicorn backend.server:app --port 8000"""
 import shutil
 import threading
+from contextlib import asynccontextmanager
 import time
 import traceback
 import uuid
@@ -13,13 +14,13 @@ from . import pipeline
 from .config import FRONTEND_DIST, RUNS
 from .landmarks import analyze
 
-app = FastAPI(title="Burun Simülasyonu")
 JOBS: dict = {}
 GPU_LOCK = threading.Lock()
 
 
-@app.on_event("startup")
-def _warm():
+@asynccontextmanager
+async def lifespan(_app):
+    # modelleri arka planda ısıt; ilk iş GPU_LOCK'ta ısınmanın bitmesini bekler
     def run():
         try:
             with GPU_LOCK:
@@ -28,6 +29,10 @@ def _warm():
             traceback.print_exc()
 
     threading.Thread(target=run, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Burun Simülasyonu", lifespan=lifespan)
 
 
 @app.post("/api/check")

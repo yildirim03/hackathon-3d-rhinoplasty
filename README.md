@@ -27,6 +27,7 @@ flowchart LR
 | Keskin kafa sınırı | SAM 2.1 small: kafa çevresinden kırpılmış görüntüde yüz noktalarıyla işaretlenir; burun kenarı MediaPipe'ın 256 px maskesinden daha hassas, arkadaki koyu giysi önündeki yüz kenarı da ayrılır (~0,7 sn) | `backend/sam.py` |
 | Çok açılı oturtma | FLAME şekil, ifade, çene ve görünüm başına kamera; 105 yüz noktası + kayan yanak/çene konturu | `backend/fit.py` |
 | Burun ince ayarı | Model silüeti ile fotoğraftaki SAM sınırı iki yönlü eşleştirilir (ICP; ters yön burun altı gibi içbükey yerleri yakalar); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
+| Profil (±90°, isteğe bağlı) | Tam profilde yüz noktaları güvenilmediği için yalnız silüet kullanılır: kamera, ön kameranın başın dikey ekseni etrafında 90° döndürülmesiyle başlar, burun ucu silüetin uç noktasına taşınır ve silüete hizalanır (ICP). Hizalama tutmazsa ya da MediaPipe fotoğrafı profilden az dönük ölçerse fotoğraf atlanır. Geometriye 0,3 ağırlıkla katılır, dokuya katılmaz; modelin profil uyumu (mm) bilgi panelinde gösterilir | `backend/fit.py` |
 | Doku | Fotoğraflar UV atlasına izdüşürülür; görünürlük (z-buffer), açı ağırlığı, segmentasyon maskesi, görünümler arası renk eşitleme; görülmeyen bölge saç/ten rengiyle dolar | `backend/texture.py` |
 | UV atlası | FLAME paketinde UV olmadığı için xatlas ile üretilir (yüz bölgesine daha yüksek çözünürlük) | `backend/uvmap.py` |
 | Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
@@ -44,7 +45,7 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 - [x] Yan yana ve perde tipi öncesi/sonrası karşılaştırma
 - [x] Orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON dosyası dışa aktarma
 - [x] 1 dakikanın altında model üretimi (ölçülen: ~18–20 sn)
-- [ ] Profil (±90°) fotoğraflarının silüet için kullanılması
+- [x] Profil (±90°) fotoğraflarının silüet için kullanılması
 - [ ] Video girdisi (bonus)
 - [ ] Ek 6 burun aracı, ölçüm çizgileri, fark haritası, pafta (bonus)
 
@@ -109,7 +110,14 @@ cd frontend; npm install; npm run dev
 
 Tarayıcıda http://localhost:5173 açılır. Tek sunucu için `npm run build` yapılırsa FastAPI `frontend/dist` klasörünü de sunar (http://localhost:8000).
 
-Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] [--debug]` (klasörde `front.jpg`, `right45.jpg`, `left45.jpg`). `--debug` silüet bindirmelerini `runs/<id>/` altına yazar, `--nosam` SAM'i kapatır. `scripts/sil_eval.py <klasör> <run_id>...` çalıştırmaların burun silüet hatasını (px) karşılaştırır.
+Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] [--debug]` (klasörde `front.jpg`, `right45.jpg`, `left45.jpg`). `--debug` silüet bindirmelerini `runs/<id>/` altına yazar, `--nosam` SAM'i kapatır. `scripts/sil_eval.py <klasör> <run_id>...` çalıştırmaların burun silüet hatasını (px) karşılaştırır. `scripts/synth_profile.py <run_id> [--deform=uc_cikiklik:3,kemer:2]` bir modeli 0°, ±45°, ±90°'den render edip 3 ve 5 fotoğrafla burun şekil hatasını (mm) ölçer.
+
+## Bilinen sınırlar
+
+- Odak uzaklığı sabit varsayılır (uzun kenarın 0,9 katı). 2x/3x portre lensiyle çekimde perspektif ve dolayısıyla mm ölçeği biraz kayabilir.
+- Sol/sağ çaprazda üst dudak silüeti burun düzeltmesinin etki alanı (10 mm) dışında kaldığından birkaç mm önde kalabiliyor; bu alanı tüm yüze açmak burnu kötüleştirdi.
+- Profil fotoğrafı yüz noktası olmadan hizalandığından kamerası kusursuz değil; bu yüzden geometriye düşük ağırlıkla katılır. Sentetik testte burun şekil hatası 3 ve 5 fotoğrafla aynıdır (0,43 mm); gerçek profil fotoğraflarıyla henüz ölçülmedi.
+- Süreler makinenin anlık yüküne duyarlıdır (doku ve rasterleştirme CPU'da): sıcak sunucuda 18–20 sn, yük altında 30–45 sn ölçüldü.
 
 ## Ekip ve Git çalışma akışı
 

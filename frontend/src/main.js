@@ -13,6 +13,8 @@ const SLOTS = [
   { id: "left90", title: "Sol profil", hint: "Baş sola 90° dönük", req: false, yaw: -90 },
 ];
 const files = {};
+const previews = {}; // slot -> önizleme URL'si (yeniden seçilince serbest bırakılır)
+const yaws = {}; // slot -> MediaPipe yaw (derece); çapraz/profil yön tutarlılığı için
 
 function poseSvg(yaw) {
   // basit kafa çizimi; burun yönü açıyı gösterir
@@ -33,6 +35,7 @@ function buildSlots() {
       <div class="slot-hint">${s.hint}. Tıklayın ya da sürükleyin.</div>
       <div class="slot-msg"></div>
       <input type="file" accept="image/*" hidden>`;
+    el._id = s.id;
     const input = el.querySelector("input");
     input.addEventListener("change", () => input.files[0] && setFile(s, el, input.files[0]));
     el.addEventListener("dragover", (e) => e.preventDefault());
@@ -45,7 +48,10 @@ async function setFile(slot, el, file) {
   files[slot.id] = file;
   el.classList.add("filled");
   el.classList.remove("ok", "bad");
-  el.querySelector(".slot-body").innerHTML = `<img src="${URL.createObjectURL(file)}" alt="${slot.title}">`;
+  if (previews[slot.id]) URL.revokeObjectURL(previews[slot.id]);
+  previews[slot.id] = URL.createObjectURL(file);
+  el.querySelector(".slot-body").innerHTML = `<img src="${previews[slot.id]}" alt="${slot.title}">`;
+  delete yaws[slot.id];
   const msg = el.querySelector(".slot-msg");
   msg.className = "slot-msg";
   msg.textContent = "Kontrol ediliyor…";
@@ -55,18 +61,46 @@ async function setFile(slot, el, file) {
     fd.append("file", file);
     const r = await (await fetch(`/api/check?kind=${slot.id}`, { method: "POST", body: fd })).json();
     if (files[slot.id] !== file) return;
-    if (r.warnings.length) {
-      el.classList.add("bad");
-      msg.className = "slot-msg warn";
-      msg.innerHTML = r.warnings.join("<br>");
-    } else {
-      el.classList.add("ok");
-      msg.className = "slot-msg okmsg";
-      msg.textContent = "✓ Uygun";
-    }
+    el._warnings = r.warnings;
+    if (r.ok && r.info && typeof r.info.yaw === "number") yaws[slot.id] = r.info.yaw;
+    showSlotState(el);
   } catch {
     msg.textContent = "Kontrol yapılamadı (sunucu kapalı olabilir).";
   }
+  checkDirections();
+}
+
+function showSlotState(el) {
+  const msg = el.querySelector(".slot-msg");
+  const w = [...(el._warnings || []), ...(el._dirWarn ? [el._dirWarn] : [])];
+  el.classList.remove("ok", "bad");
+  if (w.length) {
+    el.classList.add("bad");
+    msg.className = "slot-msg warn";
+    msg.innerHTML = w.join("<br>");
+  } else {
+    el.classList.add("ok");
+    msg.className = "slot-msg okmsg";
+    msg.textContent = "✓ Uygun";
+  }
+}
+
+// Sağ ve sol çapraz zıt yönlere dönük olmalı; profil de kendi çaprazıyla aynı yöne. Hangi yönün "sağ"
+// sayıldığı kişiye göre değişebildiği için mutlak işarete değil, fotoğrafların birbirine göre yönüne bakılır.
+const DIR_PAIRS = [
+  ["right45", "left45", false, "Sağ ve sol çapraz fotoğraflar aynı yöne dönük görünüyor. Yerlerini kontrol edin."],
+  ["right45", "right90", true, "Sağ profil, sağ çaprazla aynı yöne dönük olmalı. Yerini kontrol edin."],
+  ["left45", "left90", true, "Sol profil, sol çaprazla aynı yöne dönük olmalı. Yerini kontrol edin."],
+];
+function checkDirections() {
+  const slotEl = {};
+  document.querySelectorAll(".slot").forEach((el) => (slotEl[el._id] = el));
+  for (const el of Object.values(slotEl)) el._dirWarn = null;
+  for (const [a, b, same, text] of DIR_PAIRS) {
+    if (!(a in yaws) || !(b in yaws) || Math.abs(yaws[a]) < 15 || Math.abs(yaws[b]) < 15) continue;
+    if ((Math.sign(yaws[a]) === Math.sign(yaws[b])) !== same) slotEl[b]._dirWarn = text;
+  }
+  for (const el of Object.values(slotEl)) if (el._warnings) showSlotState(el);
 }
 
 function updateBuildButton() {
@@ -185,7 +219,7 @@ document.querySelectorAll("#compare-modes button").forEach((b) =>
     viewer.setMode(m);
     document.querySelectorAll("#compare-modes button").forEach((x) => x.classList.toggle("on", x === b));
     $("#tag-before").classList.toggle("hidden", m === "after");
-    $("#tag-after").classList.toggle("hidden", false);
+    $("#tag-after").classList.toggle("hidden", m === "after");
     $("#curtain-handle").classList.toggle("hidden", m !== "curtain");
     placeHandle();
   })
@@ -218,8 +252,12 @@ async function openEditor() {
 function renderInfo() {
   const t = meta.timings;
   const warns = Object.values(meta.warnings || {}).flat();
+  const used = meta.views.filter((v) => v.used !== false);
+  const prof = meta.views.filter((v) => v.nose_mm !== undefined)
+    .map((v) => `${v.name === "right90" ? "sağ" : "sol"} profil ${fmt(v.nose_mm, 2)} mm`);
   $("#info").innerHTML = `Yüklemeden modele: <b>${fmt(totalSec)} sn</b> (sunucu ${fmt(t.total)} sn)<br>
-    Kullanılan fotoğraf: ${meta.views.length} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
+    Kullanılan fotoğraf: ${used.length} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
+    ${prof.length ? `Burun profil uyumu (silüet, medyan): ${prof.join(", ")}<br>` : ""}
     ${warns.map((w) => `<span class="warn">⚠ ${w}</span>`).join("<br>")}`;
 }
 

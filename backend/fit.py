@@ -1,10 +1,12 @@
 """Çok açılı FLAME oturtma: yüz noktaları + kayan yanak/çene konturu."""
+import time
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 import torch
 
+from .config import V_NOSE_TIP
 from .flame import FLAME, load_masks, rodrigues
 
 FOCAL_FACTOR = 0.9  # telefon kamerası için kaba odak (piksel = faktör * uzun kenar)
@@ -66,13 +68,15 @@ def _init_pose(flame, lmk2d, K):
     return rvec.ravel(), tvec.ravel()
 
 
-def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_iters=(6, 25), log=print):
+def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_iters=(6, 25),
+        profiles=None, log=print):
     """views: [{'lmk': (478,3), 'W','H'}]. sil_targets: görünüm başına (N,2) ten/arka plan sınır pikselleri.
+    profiles: yüz noktası kullanılmayan profil görünümleri [{'W','H','name','targets','pair'}]; kamera
+    yüz noktalarıyla oturtulmuş modelden silüete hizalanır, hizalanamazsa atlanır.
 
-    Döndürür: (verts (V,3) np, [Camera], params)."""
+    Döndürür: (verts (V,3) np, [Camera] (views + kabul edilen profiller), params, kabul edilen profil adları)."""
     flame = get_flame()
     dev = flame.device
-    idx = torch.tensor(flame.mp_indices, device=dev)
     lw = torch.tensor([_lmk_weight(int(i)) for i in flame.mp_indices], device=dev)
 
     targets, scales, Ks, rv0, tv0 = [], [], [], [], []
@@ -125,6 +129,7 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
         reg = 2e-4 * shape.pow(2).sum() + 1e-3 * expr.pow(2).sum() + 0.5 * jaw.pow(2).sum()
         return total / nv + reg
 
+    t_fit = time.time()
     opt = torch.optim.Adam([rvec, tvec], lr=0.01)
     for _ in range(iters[0]):
         opt.zero_grad()
@@ -139,30 +144,77 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
         loss = loss_fn(it > iters[1] // 3)
         loss.backward()
         opt.step()
-    log(f"oturtma kaybı: {loss.item():.5f}")
+    t_main = time.time()
+    log(f"oturtma kaybı: {loss.item():.5f} ({t_main - t_fit:.1f} sn)")
 
     offsets = None
+    cam_info = [dict(W=v["W"], H=v["H"]) for v in views]
+    accepted = []
     if sil_targets is not None:
-        offsets = _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tvec, Ks,
-                                    project, targets, scales, lw, sil_iters, log)
+        sil_targets = list(sil_targets)
+        def add_profiles(vnp):
+            nonlocal rvec, tvec, Kt
+            new_r, new_t = [], []
+            for pr in profiles:
+                try:
+                    res = _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log)
+                except Exception as e:  # noqa: BLE001 - isteğe bağlı profil akışı hiçbir koşulda durdurmamalı
+                    log(f"{pr['name']}: profil hizalama hatası: {e}")
+                    res = None
+                if res is None:
+                    continue
+                r, t, K, sc = res
+                new_r.append(r)
+                new_t.append(t)
+                Ks.append(K)
+                scales.append(sc)
+                sil_targets.append(pr["targets"])
+                cam_info.append(dict(W=pr["W"], H=pr["H"], profile=True))
+                accepted.append(pr["name"])
+            if new_r:
+                # closure'daki project yeni kameraları görsün diye yaprak tensörler yeniden kurulur
+                rvec = torch.cat([rvec.detach(), torch.tensor(np.array(new_r), dtype=torch.float32, device=dev)])
+                tvec = torch.cat([tvec.detach(), torch.tensor(np.array(new_t), dtype=torch.float32, device=dev)])
+                rvec.requires_grad_(True)
+                tvec.requires_grad_(True)
+                Kt = torch.tensor(np.array(Ks), dtype=torch.float32, device=dev)
+
+        if profiles and PROFILE_IN_GEOMETRY:
+            with torch.no_grad():
+                v0 = flame(shape, expr, jaw_vec()).cpu().numpy().astype(np.float64)
+            add_profiles(v0)
+            log(f"profil hizalama: {time.time() - t_main:.1f} sn")
+        t_sil = time.time()
+        if sil_iters[0] > 0 and sil_iters[1] > 0:
+            offsets = _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rvec, tvec, Ks,
+                                        project, targets, scales, lw, sil_iters, log)
+            log(f"silüet aşaması süresi: {time.time() - t_sil:.1f} sn ({len(cam_info)} kamera)")
+        if profiles and not PROFILE_IN_GEOMETRY:
+            with torch.no_grad():
+                v_fin = flame(shape, expr, jaw_vec())
+                if offsets is not None:
+                    v_fin = v_fin + offsets()
+                v_fin = v_fin.cpu().numpy().astype(np.float64)
+            add_profiles(v_fin)
 
     with torch.no_grad():
         jaw = jaw_vec()
         verts = flame(shape, expr, jaw)
         if offsets is not None:
             verts = verts + offsets()
+        L = flame.landmarks(verts).cpu().numpy()
         verts = verts.cpu().numpy()
         cams = []
-        for i, v in enumerate(views):
+        for i, ci in enumerate(cam_info):
             R = rodrigues(rvec[i]).cpu().numpy().astype(np.float64)
             K = Ks[i]
-            cams.append(Camera(R, tvec[i].cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], v["W"], v["H"]))
-            # hata raporu (piksel)
-            p, _ = cams[-1].project(flame.landmarks(torch.tensor(verts, device=dev)).cpu().numpy())
-            v["reproj_px"] = float(np.linalg.norm(p - targets[i].cpu().numpy(), axis=1).mean())
+            cams.append(Camera(R, tvec[i].cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], ci["W"], ci["H"]))
+            if i < nv:  # hata raporu (piksel)
+                p, _ = cams[-1].project(L)
+                views[i]["reproj_px"] = float(np.linalg.norm(p - targets[i].cpu().numpy(), axis=1).mean())
     params = dict(shape=shape.detach().cpu().numpy().tolist(), expr=expr.detach().cpu().numpy().tolist(),
                   jaw=jaw.detach().cpu().numpy().tolist())
-    return verts, cams, params
+    return verts, cams, params, accepted
 
 
 SIL_RASTER_SIDE = 640
@@ -235,8 +287,9 @@ def _model_silhouette(verts_np, faces, cam: "Camera", allowed_f, face_w):
     return f, b, w
 
 
-def _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tvec, Ks,
+def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rvec, tvec, Ks,
                       project, targets, scales, lw, sil_iters, log):
+    """cam_info: tüm kameralar (ilk nv tanesi yüz noktalı görünümler, sonrakiler profiller)."""
     from scipy.spatial import cKDTree
 
     S = _sil_setup(flame)
@@ -260,7 +313,7 @@ def _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tve
             vnp = (flame(shape, expr, jaw_vec()) + offsets()).cpu().numpy().astype(np.float64)
         corr = []
         n_pairs = 0
-        for i, v in enumerate(views):
+        for i, v in enumerate(cam_info):
             if trees[i] is None:
                 corr.append(None)
                 continue
@@ -274,7 +327,8 @@ def _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tve
             p = (vnp[flame.faces[f]] * b[..., None]).sum(1)
             px, _ = cam.project(p)
             dist, j = trees[i].query(px)
-            ok = dist < 0.3 * scales[i]
+            # profilde çene altı-boyun gibi hedefi olmayan silüet parçaları uzak kenarlara bağlanmasın
+            ok = dist < (0.1 if v.get("profile") else 0.3) * scales[i]
             if ok.sum() < 10:
                 corr.append(None)
                 continue
@@ -300,23 +354,140 @@ def _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tve
             verts = flame(shape, expr, jaw_vec()) + D
             L = flame.landmarks(verts)
             total = 0.0
-            for i in range(len(views)):
-                p, _ = project(L, i)
-                total = total + (lw * ((p - targets[i]) / scales[i]).pow(2).sum(1)).mean()
+            for i in range(len(cam_info)):
+                if i < nv:
+                    p, _ = project(L, i)
+                    total = total + (lw * ((p - targets[i]) / scales[i]).pow(2).sum(1)).mean()
                 if corr[i] is not None:
                     f, b, tg, w = corr[i]
                     P = (verts[faces_t[f]] * b[..., None]).sum(1)
                     q, _ = project(P, i)
-                    total = total + 1.0 * (w * ((q - tg) / scales[i]).pow(2).sum(1)).mean()
+                    cw = PROFILE_WEIGHT if cam_info[i].get("profile") else 1.0
+                    total = total + cw * (w * ((q - tg) / scales[i]).pow(2).sum(1)).mean()
             reg = 2e-4 * shape.pow(2).sum() + 1e-3 * expr.pow(2).sum()
             reg = reg + 200.0 * torch.sparse.mm(S["lap"], D).pow(2).sum() + 0.1 * D.pow(2).sum()
-            loss = total / len(views) + reg
+            loss = total / len(cam_info) + reg
             loss.backward()
             opt.step()
     with torch.no_grad():
         mx = offsets().norm(dim=1).max().item() * 1000
     log(f"silüet aşaması: kayıp {loss.item():.5f}, eşleşme {n_pairs}, en büyük burun ofseti {mx:.2f} mm")
     return lambda: offsets().detach()
+
+
+# Profil, yüz noktası olmadan hizalanan kamerayla silüet aşamasına düşük ağırlıkla katılır.
+# Sentetik test (scripts/synth_profile.py, burnu değiştirilmiş yer gerçeği): 3 foto 0.43 mm;
+# profil ağırlığı 1.0 -> 0.52 mm, 0.3 -> 0.43 mm, kamera sabit -> 0.82 mm. Kamera kestirimi kusursuz
+# olmadığından tam ağırlık şekli bozuyor; 0.3 sentetikte nötr, gerçek fotoğrafta çaprazların yüz noktası
+# hatası (7-10 px) daha büyük olduğundan profil burun profiline asıl kanıtı verir.
+PROFILE_IN_GEOMETRY = True
+PROFILE_WEIGHT = 0.3
+
+
+def profile_match(verts, cam: "Camera", targets):
+    """Bitmiş modelin burun silüetinin profil fotoğrafındaki kenara medyan uzaklığı: (px, mm)."""
+    from scipy.spatial import cKDTree
+
+    S = _sil_setup(get_flame())
+    fi, bi, wi = _model_silhouette(verts, get_flame().faces, cam, S["allowed_f"], S["nose_f"])
+    nose = wi > 1.0
+    if nose.sum() < 10:
+        return None
+    P = (verts[get_flame().faces[fi[nose]]] * bi[nose][..., None]).sum(1)
+    px, z = cam.project(P)
+    d, _ = cKDTree(targets).query(px)
+    med = float(np.median(d))
+    return med, float(med * np.median(z) / cam.f * 1000)
+PROFILE_ICP = (6, 25)  # profil kamera hizalaması: (eşleşme turu, tur başına adım)
+PROFILE_ACCEPT = 0.03  # profil hizalaması: burun silüeti medyan hatası < bu * ölçek ise kabul
+
+
+def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
+    """Profil kamerasını yüz noktası olmadan kur: ön kamerayı başın dikey ekseni etrafında 90° döndür,
+    burun ucunu silüetin en uç noktasına taşı, sonra kamerayı silüete hizala (ICP).
+    Döndürür: (rvec, tvec, K, ölçek) ya da hizalama güvenilir değilse None."""
+    from scipy.spatial import cKDTree
+
+    names = [v.get("name") for v in views]
+    T = pr["targets"]
+    if T is None or len(T) < 50 or "front" not in names or pr["pair"] not in names:
+        log(f"{pr['name']}: profil için silüet bulunamadı, atlandı")
+        return None
+    i_f, i_p = names.index("front"), names.index(pr["pair"])
+    S = _sil_setup(flame)
+    dev = flame.device
+    with torch.no_grad():
+        R_f = rodrigues(rvec[i_f]).cpu().numpy().astype(np.float64)
+        R_45 = rodrigues(rvec[i_p]).cpu().numpy().astype(np.float64)
+        t_f = tvec[i_f].cpu().numpy().astype(np.float64)
+    M = R_f.T @ R_45  # = Ry(b): çaprazın başa göre dönüşü
+    b = np.arctan2(M[0, 2], M[0, 0])
+    phi = np.sign(b) * np.pi / 2
+    c, s_ = np.cos(phi), np.sin(phi)
+    R_p = R_f @ np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
+    W, H = pr["W"], pr["H"]
+    f = FOCAL_FACTOR * max(W, H)
+    K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
+    center = vnp[flame.face_mask.cpu().numpy()].mean(0)
+    t_p = (R_f @ center + t_f) - R_p @ center  # baş kameradan aynı uzaklıkta
+    cam = Camera(R_p, t_p, f, W / 2, H / 2, W, H)
+    # kaba öteleme: modelin burun ucu, silüetin yüzün baktığı yöndeki en uç noktasına
+    (tip_px, ctr_px), z = cam.project(np.stack([vnp[V_NOSE_TIP], center]))
+    dirx = np.sign(tip_px[0] - ctr_px[0]) or 1.0
+    tgt_tip = T[np.argmax(dirx * T[:, 0])]
+    t_p = t_p + np.array([(tgt_tip[0] - tip_px[0]) * z[0] / f, (tgt_tip[1] - tip_px[1]) * z[0] / f, 0.0])
+    # ölçek (piksel): ön görünümün yüz ölçeği, odak ve uzaklık farkıyla
+    sc = scales[i_f] * (f / Ks[i_f][0, 0]) * ((R_f @ center + t_f)[2] / z[1])
+
+    tree = cKDTree(T)
+    r = torch.tensor(cv2.Rodrigues(R_p)[0].ravel(), dtype=torch.float32, device=dev, requires_grad=True)
+    t = torch.tensor(t_p, dtype=torch.float32, device=dev, requires_grad=True)
+    opt = torch.optim.Adam([{"params": [r], "lr": 0.004}, {"params": [t], "lr": 0.002}])
+    Vt = torch.tensor(vnp, dtype=torch.float32, device=dev)
+    faces_t = S["faces_t"]
+
+    def proj(X):
+        Xc = X @ rodrigues(r).T + t
+        return Xc[:, :2] / Xc[:, 2:3] * f + torch.tensor([W / 2, H / 2], device=dev)
+
+    def match():
+        cam = Camera(rodrigues(r.detach()).cpu().numpy().astype(np.float64),
+                     t.detach().cpu().numpy().astype(np.float64), f, W / 2, H / 2, W, H)
+        fi, bi, wi = _model_silhouette(vnp, flame.faces, cam, S["allowed_f"], S["nose_f"])
+        if len(fi) < 30:
+            return None
+        px, _ = cam.project((vnp[flame.faces[fi]] * bi[..., None]).sum(1))
+        d, j = tree.query(px)
+        nose = wi > 1.0
+        med = float(np.median(d[nose])) if nose.sum() > 10 else np.inf
+        return fi, bi, wi, d, j, med
+
+    for outer in range(PROFILE_ICP[0]):
+        m = match()
+        if m is None:
+            return None
+        fi, bi, wi, d, j, _ = m
+        keep = d <= np.quantile(d, 0.7)  # kırpılmış ICP: en uzak %30 (çene altı, saç) dışarıda
+        fi_t = torch.tensor(fi[keep], device=dev)
+        bi_t = torch.tensor(bi[keep], dtype=torch.float32, device=dev)
+        tg = torch.tensor(T[j[keep]], dtype=torch.float32, device=dev)
+        # kamera hizalamasında alından çeneye tüm profil eşit ağırlıklı: burun ağırlıklı olursa
+        # ölçek/uzaklık burnu tutturmak için kayar
+        w_t = torch.ones(int(keep.sum()), dtype=torch.float32, device=dev)
+        for _ in range(PROFILE_ICP[1]):
+            opt.zero_grad()
+            P = (Vt[faces_t[fi_t]] * bi_t[..., None]).sum(1)
+            loss = (w_t * ((proj(P) - tg) / sc).pow(2).sum(1)).mean()
+            loss.backward()
+            opt.step()
+    m = match()
+    med = m[5] if m is not None else np.inf
+    ok = med < PROFILE_ACCEPT * sc
+    log(f"{pr['name']}: profil hizalaması burun medyan hatası {med:.1f} px (eşik {PROFILE_ACCEPT * sc:.1f}) "
+        f"-> {'kullanılıyor' if ok else 'atlandı'}")
+    if not ok:
+        return None
+    return r.detach().cpu().numpy(), t.detach().cpu().numpy(), K, sc
 
 
 def silhouette_targets(seg: np.ndarray, sam_out=None):

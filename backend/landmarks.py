@@ -113,6 +113,8 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
     warnings = []
     info = {}
     if lmk is None:
+        if expected in ("right90", "left90"):
+            return [], info  # tam profilde yüz noktaları bulunamayabilir; profil yalnız silüetiyle kullanılır
         return ["Bu fotoğrafta yüz bulunamadı. Yüzünüz kadrajda ve iyi aydınlatılmış olmalı."], info
     H, W = img.shape[:2]
     x0, y0 = lmk[:, :2].min(0)
@@ -138,6 +140,8 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
         warnings.append("Ön fotoğrafta yüz tam karşıya bakmıyor. Kameraya düz bakın.")
     if expected in ("right45", "left45") and not (20 <= abs(yaw) <= 70):
         warnings.append("Çapraz fotoğrafta baş yaklaşık 45° dönük olmalı.")
+    if expected in ("right90", "left90") and abs(yaw) < 55:
+        warnings.append("Profil fotoğrafında baş yaklaşık 90° yana dönük olmalı.")
     return warnings, info
 
 

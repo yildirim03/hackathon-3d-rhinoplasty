@@ -71,13 +71,22 @@ export class Viewer {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 8;
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0 });
-    if (this.before) { this.scene.remove(this.before, this.after); }
+    src.material.dispose(); // dokusu yeni malzemeye geçti
+    if (this.before) {
+      // önceki modelin GPU kaynaklarını bırak (iki mesh aynı malzeme ve dokuyu paylaşır)
+      this.scene.remove(this.before, this.after);
+      this.before.geometry.dispose();
+      this.after.geometry.dispose();
+      this.before.material.map?.dispose();
+      this.before.material.dispose();
+    }
     this.meta = meta;
     this.vmap = Int32Array.from(meta.vmap);
     this.nFlame = this.vmap.reduce((m, v) => Math.max(m, v), 0) + 1;
     this.base = Float32Array.from(g.attributes.position.array);
     const gb = g.clone();
     const ga = g.clone();
+    g.dispose(); // yüklenen özgün geometri yalnız kopyalamak için kullanılıyor
     this.before = new THREE.Mesh(gb, mat);
     this.after = new THREE.Mesh(ga, mat);
     this._smoothNormals(gb);

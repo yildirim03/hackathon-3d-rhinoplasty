@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from .config import RUNS
-from .fit import fit, get_flame, silhouette_targets
+from .fit import fit, get_flame, profile_match, silhouette_targets
 from .landmarks import SEG_HAIR, analyze, head_mask, segment
 from .texture import bake, export_glb
 from .tools import build_tools
@@ -15,6 +15,8 @@ from .uvmap import load_uv_atlas
 
 REQUIRED = ["front", "right45", "left45"]
 OPTIONAL = ["right90", "left90"]
+PROFILE_MIN_YAW = 55  # MediaPipe bu açıdan az dönük ölçerse fotoğraf profil sayılmaz
+PROFILE_SKIPPED = "Profil fotoğrafı modele hizalanamadı, bu fotoğraf kullanılmadı (model diğer fotoğraflarla üretildi)."
 LABELS = {"front": "Ön", "right45": "Sağ çapraz", "left45": "Sol çapraz",
           "right90": "Sağ profil", "left90": "Sol profil"}
 
@@ -66,6 +68,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
 
     progress("Fotoğraflar inceleniyor", 0.05)
     views, images, warnings, names = [], [], {}, []
+    prof_imgs, prof_names = [], []
     for name in REQUIRED + OPTIONAL:
         if name not in files:
             if name in REQUIRED:
@@ -74,34 +77,68 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         img, lmk, warns, info = analyze(files[name], name)
         if warns:
             warnings[name] = warns
+        if name in OPTIONAL:
+            # profil: tam profilde yüz noktaları güvenilmez, yalnız silüeti kullanılır. Ama MediaPipe yüzü
+            # bulup belirgin biçimde profilden az dönük ölçerse (ör. yanlış yuvaya konmuş çapraz/ön
+            # fotoğraf) bu fotoğraf profil değildir.
+            if lmk is not None and abs(info.get("yaw", 0)) < PROFILE_MIN_YAW:
+                warnings.setdefault(name, []).append(PROFILE_SKIPPED)
+                continue
+            prof_imgs.append(img)
+            prof_names.append(name)
+            continue
         if lmk is None:
-            if name in REQUIRED:
-                raise ValueError(f"{LABELS[name]} fotoğrafında yüz bulunamadı.")
-            continue  # isteğe bağlı profil: yüz bulunamazsa atla
+            raise ValueError(f"{LABELS[name]} fotoğrafında yüz bulunamadı.")
         views.append(dict(lmk=lmk, W=img.shape[1], H=img.shape[0], name=name, info=info))
         images.append(img)
         names.append(name)
     segs = [segment(im) for im in images]
+    prof_segs = [segment(im) for im in prof_imgs]
     timings["landmarks"] = time.time() - t0
     t = time.time()
     fgs = _sam_masks(images, views, segs, log) if use_sam else [None] * len(images)
+    prof_fgs = _sam_masks(prof_imgs, [dict(lmk=None, name=n) for n in prof_names], prof_segs, log)         if use_sam and use_silhouette else [None] * len(prof_imgs)
     timings["sam"] = time.time() - t
 
     progress("3D kafa oturtuluyor", 0.25)
     t = time.time()
     flame = get_flame()
     sil = [silhouette_targets(s, o) for s, o in zip(segs, fgs)] if use_silhouette else None
-    verts, cams, params = fit(views, sil_targets=sil, log=log)
+    profiles = []
+    for name, img, sg, o in zip(prof_names, prof_imgs, prof_segs, prof_fgs) if use_silhouette else []:
+        if o is None:  # yüz noktası olmadan kafa sınırı SAM'siz güvenilir çıkarılamaz
+            warnings.setdefault(name, []).append(PROFILE_SKIPPED)
+            continue
+        profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=silhouette_targets(sg, o),
+                             pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
+    verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, log=log)
+    # profiller geometriye katılır ama dokuya katılmaz: kulak/yan yüz geometrisi fotoğraftan oturtulmadığı
+    # için profil dokusu kulakta çift görüntü yapıyor (sentetik testte görüldü)
+    prof_cams = dict(zip(accepted, cams[len(views):]))
+    cams = cams[:len(views)]
+    profile_fit = {}
+    for pr in profiles:
+        if pr["name"] not in accepted:
+            warnings.setdefault(pr["name"], []).append(PROFILE_SKIPPED)
+            continue
+        m = profile_match(verts, prof_cams[pr["name"]], pr["targets"])
+        if m is not None:
+            profile_fit[pr["name"]] = dict(nose_px=round(m[0], 2), nose_mm=round(m[1], 2))
+            log(f"{pr['name']}: profil uyumu, burun silüeti medyan {m[0]:.1f} px ({m[1]:.2f} mm)")
     timings["fit"] = time.time() - t
     if debug:
-        _save_debug(out, names, images, verts, flame.faces, cams, sil)
+        pn = [p["name"] for p in profiles if p["name"] in prof_cams]
+        _save_debug(out, names + pn, images + [p["img"] for p in profiles if p["name"] in prof_cams], verts,
+                    flame.faces, cams + [prof_cams[n] for n in pn],
+                    sil + [p["targets"] for p in profiles if p["name"] in prof_cams])
 
     progress("Ten dokusu çıkarılıyor", 0.6)
     t = time.time()
     uv = load_uv_atlas()
     hair_px = np.concatenate([im[s == SEG_HAIR] for im, s in zip(images, segs)])
     hair_color = np.median(hair_px, 0) if len(hair_px) > 2000 else None
-    tex, coverage = bake(verts, flame.faces, cams, images, uv, masks=[head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)],
+    tex, coverage = bake(verts, flame.faces, cams, images, uv,
+                         masks=[head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)],
                          hair_color=hair_color, log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
@@ -125,7 +162,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     meta = dict(
         id=run_id,
         views=[dict(name=v["name"], reproj_px=round(v.get("reproj_px", -1), 2),
-                    yaw=round(v["info"].get("yaw", 0), 1)) for v in views],
+                    yaw=round(v["info"].get("yaw", 0), 1)) for v in views]
+        + [dict(name=n, used=n in accepted, **profile_fit.get(n, {})) for n in prof_names],
         warnings=warnings,
         timings={k: round(v, 2) for k, v in timings.items()},
         texture_coverage=round(coverage, 3),
@@ -133,7 +171,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         tools=tools,
         keypoints=keypoints,
         params=params,
-        cameras={n: c.to_dict() for n, c in zip(names, cams)},
+        cameras={**{n: c.to_dict() for n, c in zip(names, cams)}, **{n: c.to_dict() for n, c in prof_cams.items()}},
     )
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     progress("Hazır", 1.0)

@@ -94,3 +94,4 @@ button.danger { color: var(--danger); }
   #editor-screen { grid-template-columns: 1fr; grid-template-rows: 60vh auto; height: auto; }
   .panel { border-left: 0; border-top: 1px solid var(--line); }
 }
+.disclaimer { margin: 18px 0 0; font-size: 12px; line-height: 1.4; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; }
