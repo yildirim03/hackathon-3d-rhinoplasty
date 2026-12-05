@@ -393,6 +393,7 @@ async function openEditor() {
   buildTools();
   $("#upload-screen").classList.add("hidden");
   $("#editor-screen").classList.remove("hidden");
+  window.scrollTo(0, 0);
   viewer.resize();
   goView("front");
   $("#dl-glb").href = `/api/runs/${runId}/model.glb`;

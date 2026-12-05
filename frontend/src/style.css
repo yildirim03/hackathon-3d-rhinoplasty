@@ -266,8 +266,22 @@ button.danger:hover { border-color: var(--danger); }
 .disclaimer { margin: 20px 4px 0; font-size: 12px; line-height: 1.45; color: var(--faint); }
 
 @media (max-width: 860px) {
-  #editor-screen { grid-template-columns: 1fr; grid-template-rows: 60vh auto; height: auto; }
-  .stage { padding: 12px; }
+  #editor-screen { grid-template-columns: 1fr; grid-template-rows: auto auto; height: auto; }
+  .stage { padding: 10px; }
+  #canvas-wrap { flex: none; height: 62vh; min-height: 340px; }
+  .panel { padding: 4px 10px 24px; }
+}
+@media (max-width: 600px) {
+  .topbar { padding: 0 14px; }
+  .brand { font-size: 14px; }
+  .timer { font-size: 11.5px; padding: 5px 10px; white-space: nowrap; }
+  #upload-screen { padding: 28px 14px 56px; }
+  .stage-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -10px; padding: 0 10px; }
+  .stage-toolbar::-webkit-scrollbar { display: none; }
+  .seg { flex-wrap: nowrap; flex: none; }
+  .seg button { white-space: nowrap; }
+  .slot { min-height: 0; }
+  .bulk { padding: 14px 16px; }
 }
 
 /* ---------- F15, F16, F17 ve Fotoğrafla Karşılaştır ---------- */
