@@ -8,10 +8,8 @@ outputs/
 *.webm
 *.heic
 
-# Lisanslı / indirilen model dosyaları ve önbellek (scripts/download_models.py ile alınır)
-assets/flame/
-assets/models/
-assets/cache/
+# Yerel model dosyaları, önbellek ve kopyalanan diğer varlıklar
+/assets/
 backend/assets/
 
 # Yarışma belgesi
@@ -29,3 +27,27 @@ frontend/public/_synth/
 .claude/
 .vscode/
 .idea/
+
+# K3: Yerel veri / çıktılar ve taşınabilir Python
+reports/
+screenshots/
+output/playwright/
+docs/references/data/
+.python/
+*.glb
+*.gltf
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.mkv
+*.avi
+*.m4v
+*.report.html
+report*.html
+*.pkl
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.safetensors
