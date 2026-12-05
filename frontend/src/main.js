@@ -111,9 +111,11 @@ function updateBuildButton() {
 
 // ---------- Toplu yükleme: açı otomatik bulunur, video eksik açıları tamamlar ----------
 let videoFile = null;
+let uploadGen = 0; // "Yeni kişi" ile artar; eski kişinin geç gelen sonuçları atılır
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 async function bulkAdd(list) {
+  const gen = uploadGen;
   const msg = $("#bulk-msg");
   const imgs = [...list].filter((f) => f.type.startsWith("image/"));
   const vids = [...list].filter((f) => f.type.startsWith("video/"));
@@ -129,6 +131,7 @@ async function bulkAdd(list) {
       return { file, pose: null };
     }
   }));
+  if (gen !== uploadGen) return; // bu arada yeni kişiye geçildi
   // aynı açıya birden çok fotoğraf düşerse hedef açıya en yakını kalır
   const best = {};
   const target = Object.fromEntries(SLOTS.map((s) => [s.id, -s.yaw])); // MediaPipe işareti: sağ = negatif
@@ -379,6 +382,7 @@ window.addEventListener("keydown", (e) => {
 });
 // Yeni kişi: önceki kişinin fotoğrafları/videosu bir sonrakine karışmasın
 function resetUploads() {
+  uploadGen++;
   for (const k of Object.keys(files)) delete files[k];
   for (const k of Object.keys(yaws)) delete yaws[k];
   for (const k of Object.keys(previews)) { URL.revokeObjectURL(previews[k]); delete previews[k]; }
