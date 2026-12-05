@@ -56,6 +56,14 @@ def main():
     from backend.uvmap import load_uv_atlas
 
     load_uv_atlas()
+    try:
+        from backend import depth_cue
+
+        if depth_cue.available():
+            print("Depth Anything V2 Small (Apache-2.0) indiriliyor / doğrulanıyor...")
+            depth_cue.get_model()
+    except Exception as e:  # noqa: BLE001
+        print(f"Uyarı: Depth Anything V2 önbelleğe alınamadı (isteğe bağlı): {e}")
     print("UV atlası hazır. Kurulum tamam.")
 
 

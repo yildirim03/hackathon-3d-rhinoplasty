@@ -60,6 +60,22 @@ def _sam_masks(images, views, segs, log):
     return out
 
 
+def _depth_maps(images, views, log):
+    """Her görünüm için sıkı yüz derinlik haritası; depth_cue yoksa/başarısızsa None."""
+    from . import depth_cue
+
+    if not depth_cue.available():
+        return None
+    out = []
+    for img, v in zip(images, views):
+        try:
+            out.append(depth_cue.face_depth_map(img, v["lmk"], log=log))
+        except Exception as e:  # noqa: BLE001 - derinlik ipucu isteğe bağlı, akışı durdurmaz
+            log(f"derinlik hatası ({v['name']}): {e}")
+            out.append(None)
+    return out
+
+
 def _orient_video_profiles(files, views, from_video, log):
     """Videodan gelen profiller autopose kuralıyla adlandırılır (sağa dönüş yaw < 0). Çapraz fotoğraflar
     elle ters kuralla yüklenmişse (sağ çapraz yaw > 0), profil kendi çaprazıyla aynı yöne bakmalı:
@@ -162,18 +178,24 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     prof_fgs = _sam_masks(prof_imgs, [dict(lmk=None, name=n) for n in prof_names], prof_segs, log)         if use_sam and use_silhouette else [None] * len(prof_imgs)
     timings["sam"] = time.time() - t
 
+    t = time.time()
+    depth_maps = _depth_maps(images, views, log)
+    timings["depth"] = time.time() - t
+
     progress("3D kafa oturtuluyor", 0.25)
     t = time.time()
     flame = get_flame()
     sil = [silhouette_targets(s, o) for s, o in zip(segs, fgs)] if use_silhouette else None
     profiles = []
     for name, img, sg, o in zip(prof_names, prof_imgs, prof_segs, prof_fgs) if use_silhouette else []:
-        if o is None:  # yüz noktası olmadan kafa sınırı SAM'siz güvenilir çıkarılamaz
+        tg = silhouette_targets(sg, o)
+        if tg is None or len(tg) < 80:
             skip_profile(name)
             continue
-        profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=silhouette_targets(sg, o),
-                             rear_targets=rear_skin_outline(sg, o[0]), pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
-    verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, log=log)
+        rear_tg = rear_skin_outline(sg, o[0]) if o is not None else None
+        profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=tg,
+                             rear_targets=rear_tg, pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
+    verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, depth_maps=depth_maps, log=log)
     # profiller geometriye katılır ama dokuya katılmaz: kulak/yan yüz geometrisi fotoğraftan oturtulmadığı
     # için profil dokusu kulakta çift görüntü yapıyor (sentetik testte görüldü)
     prof_cams = dict(zip(accepted, cams[len(views):]))
@@ -267,7 +289,13 @@ def warmup():
     _get_landmarker()
     _get_segmenter()
     _sil_setup(flame)
-    from . import sam
+    from . import depth_cue, sam
+
+    if depth_cue.available():
+        try:
+            depth_cue.get_model()
+        except Exception as e:  # noqa: BLE001
+            print(f"Derinlik modeli yüklenemedi, atlanıyor: {e}", flush=True)
 
     if sam.available():
         try:

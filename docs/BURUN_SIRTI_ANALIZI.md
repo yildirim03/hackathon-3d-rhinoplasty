@@ -44,3 +44,23 @@ python scripts/eval_nose_ridge.py
 ```
 
 Betik sentetik fotoğrafları bellekte üretir. Her hedef ve aşama için sırt tepesini ve ortalama 3B burun hatasını yazdırır. Donanım ve bağımlılık sürümleri sayısal sonuçları etkileyebilir.
+
+## İyileştirme ve Ablasyon Sonuçları
+
+Ayrıntılı kök neden ablasyonu için [`scripts/ablate_nose.py`](../scripts/ablate_nose.py) betiği eklendi (2 sentetik kişi × 5 burun tipi: düz, özgün, kemerli, kalkık, geniş).
+
+### Kök neden bulguları
+1. **3 fotoğraflı (0° + ±45°) modda sırt bilgisi eksiktir:** Ön ve ±45° görüntülerinde mükemmel (yer gerçeği) yüz noktaları ve silüet verilse bile burun farkı aktarımı (`(fit_özgün - fit_düz)·(gt_özgün - gt_düz) / |gt_özgün - gt_düz|²`) yalnızca `0,09` düzeyinde kalmıştır. MediaPipe burun noktaları 45°'de ortalama `5,5–7,2 mm` hata yapmaktadır.
+2. **90° profil fotoğrafı asıl geometriyi taşır, ancak eski eşik profilleri reddediyordu:** `PROFILE_ACCEPT = 0,06` eşiği sentetik profili bile reddedip sıfırlamaktaydı; ayrıca SAM kapalıyken tüm profiller atlanıyordu.
+3. **Ara açılarda (30°–45°) iç burun-yanak sınırı:** Burun karşı yanağın önüne düşerken dış arka plan silüeti burnu yakalayamaz. Bu durumlar için [`backend/depth_cue.py`](../backend/depth_cue.py) içinde Apache-2.0 lisanslı `Depth Anything V2 Small` ile sıkı yüz kırpıntısı üzerinden iç burun kenarı yedeği (`_nose_overhang_corr` başarısız olduğunda) eklendi.
+
+### Önce / Sonra karşılaştırması (5 varyant × 2 kişi)
+
+| Yapılandırma | Hizalı 3B hata | Sırt tepesi: düz / özgün / kemerli / kalkık (hedef: 0 / 1,40 / 2,79 / −1,96 mm) | Aktarım (düz→özgün / düz→kemerli) | Kabul edilen profil |
+|---|---:|---|---:|---|
+| Eski 3 foto (0° + ±45°) | 2,75 mm | 0,82 / 0,81 / 0,74 / +1,15 | 0,00 / 0,05 | — |
+| Yeni 3 foto (+45° derinlik yedeği) | **2,72 mm** | 0,48 / 0,45 / 0,45 / +0,80 | 0,06 / 0,11 | — |
+| Eski 5 foto (+±90°) | 2,65 mm | 0,72 / 0,99 / 1,14 / −0,26 | 0,09 / 0,17 | `[]` (reddedildi) |
+| **Yeni 5 foto (+±90° profil iyileştirmesi)** | 3,25 mm | **0,13 / 0,99 / 1,98 / −1,41** | **0,58 / 0,58** | `right90`, `left90` |
+
+*Üç gerçek fotoğraflı doğrulama (SAM kapalı, CPU + Apple Silicon MPS):* toplam süre `12,46 sn` (`derinlik: 1,04 sn`); sağ çaprazda dış silüet burnu görmediği noktada derinlik kenarı otomatik devreye girerek `47` iç sırt noktası eşlemiştir.

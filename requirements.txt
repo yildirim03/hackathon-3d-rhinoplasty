@@ -16,3 +16,6 @@ python-multipart
 hydra-core
 iopath
 tqdm
+transformers
+safetensors
+huggingface-hub
