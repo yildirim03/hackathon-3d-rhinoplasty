@@ -325,8 +325,10 @@ NOSE_OVERHANG = False
 # burnu buruşturuyordu (sırtta yumru, kolumella/dudak bozulması), bu yüzden profilde de baz düzgünlük.
 # Sentetik (5 foto, gölgeli, 4 burun, ağırlık 0.9): 0.1 -> ort 0.73 mm, 1.0 -> 0.72 mm.
 PROFILE_SIL_REG_SCALE = 1.0
-# Depth Anything V2 ile 45° iç burun-yanak kenarı (backend/depth_cue.py); dış silüet burnu görmediğinde
-DEPTH_CUE = True
+# Depth Anything V2 ile 45° iç burun-yanak kenarı (backend/depth_cue.py); dış silüet burnu görmediğinde.
+# Kapalı (deneysel): bu makinede transformers kurulu olmadığından hiç çalışmıyordu; kurulu makinede ise gerçek
+# fotoğraflarla doğrulanmamış bir yol devreye girerdi. Sentetik ablasyonda katkısı küçük (2,75 -> 2,72 mm).
+DEPTH_CUE = False
 REV_MIN_W = 1.0  # ters eşleşme yalnız burun ve yakın halkasında (tüm yüze açmak burnu kötüleştirdi)
 
 
