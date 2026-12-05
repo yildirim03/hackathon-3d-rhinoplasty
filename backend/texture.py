@@ -5,13 +5,44 @@ import numpy as np
 from .config import TEX_SIZE
 from .flame import vertex_normals
 from .raster import rasterize
+from .uvmap import FACE_FRAC
 
-VIS_EPS = 0.004  # m; görünürlük derinlik toleransı
-ZBUF_SIDE = 768
-BAND_SIGMA = 3.0   # texel; bu ölçeğin altı (gözenek, kaş, kirpik) yüksek frekans bandı sayılır
-HIGH_POWER = 8     # yüksek bant ağırlığı (maksimuma göre normalize): hayalet olmaz, eğik açıda sönmez
-HAIR_DILATE = 5    # px; yüz texellerine saç kenarı da yazılmasın
-VIS_FEATHER = 4.0  # texel; görünürlük/maske sınırında ağırlık bu ölçekte yumuşakça sıfıra iner
+VIS_EPS = 0.004         # m; görünürlük derinlik toleransı (burun deliği/çene altı kesintilerini önler)
+ZBUF_SIDE = 1024        # z-buffer çözünürlüğü
+BAND_SIGMA_FACE = 10.0  # texel; yüz haritası alçak frekans bandı (alın/yanak geçişini dikişsiz eritir)
+BAND_SIGMA_REST = 3.0   # texel; sağ şerit alçak frekans bandı (PAD=6 px içinde kalır)
+HIGH_POWER = 8          # yüksek bant ağırlığı (maksimuma göre normalize): hayalet olmaz, eğik açıda sönmez
+HAIR_DILATE = 5         # px; yüz texellerine saç kenarı da yazılmasın
+VIS_FEATHER_FACE = 4.5  # texel; tek parça yüz haritasında görünürlük sınırı yumuşatma
+VIS_FEATHER_REST = 3.0  # texel; sağ şerit adalarında yumuşatma (ortak dikişte dengeli geçiş)
+
+
+def _build_srgb_luts():
+    u = np.arange(256, dtype=np.float32) / 255.0
+    srgb_to_lin = np.where(u <= 0.04045, u / 12.92, ((u + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+    lin = np.linspace(0.0, 1.0, 4096, dtype=np.float32)
+    srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(np.maximum(lin, 0.0), 1.0 / 2.4) - 0.055)
+    lin_to_srgb = np.clip(np.round(srgb * 255.0), 0, 255).astype(np.uint8)
+    return srgb_to_lin, lin_to_srgb
+
+
+_SRGB_TO_LIN_LUT, _LIN_TO_SRGB_LUT = _build_srgb_luts()
+
+
+def _srgb_vec_to_lin(arr):
+    u = np.clip(np.asarray(arr, dtype=np.float32) / 255.0, 0.0, 1.0)
+    return np.where(u <= 0.04045, u / 12.92, ((u + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def _lin_to_srgb(lin_img):
+    idx = np.clip(np.round(lin_img * 4095.0), 0, 4095).astype(np.int32)
+    return _LIN_TO_SRGB_LUT[idx]
+
+
+def _smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def _visible(cam, verts, faces, px, depth):
@@ -33,7 +64,7 @@ def _bilinear(img, px):
     y = np.clip(px[:, 1] - 0.5, 0, H - 1.001).astype(np.float32)
     x0, y0 = x.astype(np.int32), y.astype(np.int32)
     fx, fy = (x - x0)[:, None], (y - y0)[:, None]
-    im = img.astype(np.float32)
+    im = img if img.dtype == np.float32 else img.astype(np.float32)
     return ((im[y0, x0] * (1 - fx) + im[y0, x0 + 1] * fx) * (1 - fy)
             + (im[y0 + 1, x0] * (1 - fx) + im[y0 + 1, x0 + 1] * fx) * fy)
 
@@ -57,39 +88,75 @@ def push_pull(img, w, min_w=1e-3):
     return col
 
 
-def gutter_alpha(wt, valid, sigma=6.0):
+def gutter_alpha(wt, valid, sigma=6.0, face_chart_map=None):
     """Görülen doku ile bölge dolgusu arasındaki geçiş ağırlığı. Normalize konvolüsyon: bulanıklık
-    yalnız atlas içi texellerden hesaplanır, ada kenarındaki boş texeller tam görünen texeli soldurmaz."""
-    vf = valid.astype(np.float32)
-    den = cv2.GaussianBlur(vf, (0, 0), sigma)
-    return np.clip(cv2.GaussianBlur(wt * vf, (0, 0), sigma) / np.maximum(den, 1e-4) * 1.5, 0, 1)
+    yalnız atlas içi texellerden hesaplanır; face_chart_map verilirse yüz ve sağ şerit izole edilir."""
+    if face_chart_map is None:
+        vf = valid.astype(np.float32)
+        den = cv2.GaussianBlur(vf, (0, 0), sigma)
+        return np.clip(cv2.GaussianBlur(wt * vf, (0, 0), sigma) / np.maximum(den, 1e-4) * 1.5, 0, 1)
+
+    split_x = int(wt.shape[1] * FACE_FRAC)
+    out = np.zeros_like(wt, dtype=np.float32)
+
+    vf_f = (valid[:, :split_x] & face_chart_map[:, :split_x]).astype(np.float32)
+    den_f = cv2.GaussianBlur(vf_f, (0, 0), 6.0)
+    out[:, :split_x] = np.clip(
+        cv2.GaussianBlur(wt[:, :split_x] * vf_f, (0, 0), 6.0) / np.maximum(den_f, 1e-4) * 1.5, 0, 1
+    )
+
+    vf_r = (valid[:, split_x:] & ~face_chart_map[:, split_x:]).astype(np.float32)
+    den_r = cv2.GaussianBlur(vf_r, (0, 0), 4.0)
+    out[:, split_x:] = np.clip(
+        cv2.GaussianBlur(wt[:, split_x:] * vf_r, (0, 0), 4.0) / np.maximum(den_r, 1e-4) * 1.5, 0, 1
+    )
+    return out
 
 
 _region_cache = {}
 _noise_cache = {}
 
 
+def _build_adj(n, faces, node_mask=None):
+    from scipy.sparse import coo_matrix
+
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    edges = np.concatenate([edges, edges[:, ::-1]])
+    if node_mask is not None:
+        keep = node_mask[edges[:, 0]] & node_mask[edges[:, 1]]
+        edges = edges[keep]
+    edges = np.unique(edges, axis=0)
+    adj = coo_matrix((np.ones(len(edges), np.float32), (edges[:, 0], edges[:, 1])), shape=(n, n)).tocsr()
+    deg = np.asarray(adj.sum(1)).ravel().astype(np.float32)
+    return adj, deg
+
+
 def _texel_regions(uv, F, B):
-    """Her geçerli texel için (bölge, yüz_mü, saç_reddi_mü, hair_prob).
-    bölge: 1 = kafa üstü/arkası (saç), 2 = göz küresi, 0 = diğer (ten).
-    hair_prob: saç ve ten/ense bölgesi arasında 3B mesafeye dayalı yumuşak geçiş (0..1)."""
-    if "r" not in _region_cache:
+    """Her geçerli texel için bölge etiketleri, sürekli barycentric ağırlıklar ve 3B ten komşuluk grafı."""
+    if "r3" not in _region_cache:
         from scipy.spatial import cKDTree
 
         from .fit import get_flame
         from .flame import load_masks
 
+        flame = get_flame()
         m = load_masks()
-        n = int(uv["vmap"].max()) + 1
+        vt = flame.v_template.cpu().numpy().astype(np.float64)
+        n = len(vt)
         lab = np.zeros(n, np.int8)
         lab[m["scalp"]] = 1
         lab[m["left_eyeball"]] = 2
         lab[m["right_eyeball"]] = 2
+
         face = np.zeros(n, bool)
         face[m["face"]] = True
         face[m["scalp"]] = False
 
-        vt = get_flame().v_template.cpu().numpy().astype(np.float64)
+        detail = np.zeros(n, bool)
+        for k in ("lips", "eye_region", "left_eyeball", "right_eyeball"):
+            detail[m[k]] = True
+        pure_skin = face & ~detail
+
         scalp_pure = np.setdiff1d(m["scalp"], m["neck"])
         skin_base = np.unique(np.concatenate([m["face"], m["neck"], m["left_ear"], m["right_ear"]]))
         ear_v = np.unique(np.concatenate([m["left_ear"], m["right_ear"]]))
@@ -103,74 +170,158 @@ def _texel_regions(uv, F, B):
         hp_v[m["right_eyeball"]] = 0.0
         hp_v[m["face"]] = np.minimum(hp_v[m["face"]], 0.35)
 
-        inner_face = face & (d_hair > 0.018) & (d_ear > 0.020)
+        # Sürekli vertex ağırlıkları (4 iterasyon komşu yumuşatması -> sıfır çokgen/üçgen sınırı)
+        full_adj, full_deg = _build_adj(n, flame.faces)
+        delight_v = np.where(detail, 0.25, 1.0).astype(np.float32)
+        hl_v = np.where(pure_skin, 1.0, 0.0).astype(np.float32)
+        for _ in range(4):
+            delight_v = 0.5 * delight_v + 0.5 * (full_adj @ delight_v) / np.maximum(full_deg, 1.0)
+            hl_v = 0.5 * hl_v + 0.5 * (full_adj @ hl_v) / np.maximum(full_deg, 1.0)
+
+        reject_hair_v = np.where(
+            face,
+            _smoothstep(0.014, 0.028, d_hair) * _smoothstep(0.016, 0.028, d_ear),
+            0.0,
+        ).astype(np.float32)
+
+        skin_node = lab == 0
+        skin_adj, skin_deg = _build_adj(n, flame.faces, skin_node)
+
         tv = uv["vmap"][F]
         hair_prob = (hp_v[tv] * B).sum(1).astype(np.float32)
-        _region_cache["r"] = (lab[tv[:, 0]], face[tv].all(1), inner_face[tv].all(1), hair_prob)
-    return _region_cache["r"]
+        delight_w = (delight_v[tv] * B).sum(1).astype(np.float32)
+        hl_w = (hl_v[tv] * B).sum(1).astype(np.float32)
+        reject_hair_w = (reject_hair_v[tv] * B).sum(1).astype(np.float32)
+
+        _region_cache["r3"] = dict(
+            region=lab[tv[:, 0]],
+            face_tx=face[tv].all(1),
+            pure_skin_tx=pure_skin[tv].all(1),
+            delight_w=delight_w,
+            hl_w=hl_w,
+            reject_hair_w=reject_hair_w,
+            hair_prob=hair_prob,
+            tv=tv,
+            n_verts=n,
+            skin_node=skin_node,
+            skin_adj=skin_adj,
+            skin_deg=skin_deg,
+        )
+    return _region_cache["r3"]
 
 
-def _feather(vis, valid, vf_blur):
-    """İkili görünürlüğü (örtme, maske, saç reddi) atlas uzayında yumuşak ağırlığa çevirir: sınırda 0,
-    ~2 sigma içeride 1."""
+def _feather(vis, valid, face_vf_blur, rest_vf_blur):
+    """İkili görünürlüğü ada-güvenli biçimde yumuşak ağırlığa çevirir (yüz ve sağ şerit izole)."""
+    split_x = int(valid.shape[1] * FACE_FRAC)
     V = np.zeros(valid.shape, np.float32)
     V[valid] = vis
-    f = cv2.GaussianBlur(V, (0, 0), VIS_FEATHER) / np.maximum(vf_blur, 1e-4)
-    return np.clip(2.0 * f[valid] - 1.0, 0, 1) * vis
+
+    f_face = cv2.GaussianBlur(V[:, :split_x], (0, 0), VIS_FEATHER_FACE) / np.maximum(face_vf_blur, 1e-4)
+    f_rest = cv2.GaussianBlur(V[:, split_x:], (0, 0), VIS_FEATHER_REST) / np.maximum(rest_vf_blur, 1e-4)
+
+    F = np.empty(valid.shape, np.float32)
+    F[:, :split_x] = f_face
+    F[:, split_x:] = f_rest
+    return np.clip(2.0 * F[valid] - 1.0, 0.0, 1.0) * vis
 
 
-def _equalize_views(cols, ws, log):
-    """Görünümler arası küresel renk/pozlama eşitleme (ön görünüme göre)."""
+def _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log):
+    """Lineer uzayda saf-ten odaklı küresel beyaz dengesi + düzenlileştirilmiş normal pozlama eşitleme."""
+    Y0 = 0.2126 * cols[0][:, 0] + 0.7152 * cols[0][:, 1] + 0.0722 * cols[0][:, 2]
     for i in range(1, len(cols)):
-        both = (ws[0] > 0.2) & (ws[i] > 0.2)
-        if both.sum() > 500:
-            g = np.median(cols[0][both][::8], 0) / np.maximum(np.median(cols[i][both][::8], 0), 1.0)
-            g = np.clip(g, 0.75, 1.35).astype(np.float32)
-            cols[i] = np.clip(cols[i] * g, 0, 255)
+        both = (ws[0] > 0.15) & (ws[i] > 0.15) & pure_skin_tx
+        if both.sum() < 300:
+            both = (ws[0] > 0.15) & (ws[i] > 0.15) & face_tx
+        if both.sum() < 300:
+            both = (ws[0] > 0.15) & (ws[i] > 0.15)
+        if both.sum() < 200:
+            continue
+
+        Yi = 0.2126 * cols[i][:, 0] + 0.7152 * cols[i][:, 1] + 0.0722 * cols[i][:, 2]
+        lo0, hi0 = np.percentile(Y0[both], [15, 85])
+        sel = both & (Y0 >= lo0) & (Y0 <= hi0) & (Yi > 1e-3)
+        if sel.sum() < 200:
+            sel = both & (Yi > 1e-3)
+        if sel.sum() < 100:
+            continue
+
+        g = np.median(cols[0][sel][::4], 0) / np.maximum(np.median(cols[i][sel][::4], 0), 1e-4)
+        g = np.clip(g, 0.55, 1.85).astype(np.float32)
+        cols[i] = np.clip(cols[i] * g, 0.0, 1.0)
+
+        Yi_s = 0.2126 * cols[i][:, 0] + 0.7152 * cols[i][:, 1] + 0.0722 * cols[i][:, 2]
+        idx = np.nonzero(sel & (Yi_s > 1e-4))[0]
+        if len(idx) >= 150:
+            idx = idx[::max(1, len(idx) // 30000)]
+            y_rat = np.log(np.clip(Y0[idx] / np.maximum(Yi_s[idx], 1e-4), 0.5, 2.0)).astype(np.float32)
+            B = np.column_stack([np.ones(len(idx), np.float32), N[idx]])
+            reg = np.diag([1e-3, 0.45, 0.45, 0.45]).astype(np.float32) * len(idx)
+            coef = np.linalg.solve(B.T @ B + reg, B.T @ y_rat)
+            B_all = np.column_stack([np.ones(len(N), np.float32), N])
+            gain_dir = np.exp(np.clip(B_all @ coef, np.log(0.86), np.log(1.16))).astype(np.float32)
+            cols[i] = np.clip(cols[i] * gain_dir[:, None], 0.0, 1.0)
+            log(f"görünüm {i} renk kazancı: {np.round(g, 3).tolist()}, normal eğimi: {np.round(coef[1:], 3).tolist()}")
+        else:
             log(f"görünüm {i} renk kazancı: {np.round(g, 3).tolist()}")
 
 
 def _multiband(cols, ws, valid):
-    """İki bantlı harmanlama (atlas uzayında). Alçak bant yumuşak ağırlıklarla karışır: görünümler arası
-    renk/ışık geçişi dikiş bırakmaz. Yüksek bant maksimuma göre normalize keskin ağırlıkla gelir:
-    kaş/kirpik ikilenmez, eğik açılarda float32 underflow yaşanmaz."""
+    """Tek çözünürlüklü, ada-güvenli 2-bantlı harmanlama (lineer uzayda).
+    Yüz haritasında sigma=10.0 texel alın/yanak geçişini taşmasız eritir; sağ şeritte sigma=3.0 PAD içinde kalır."""
     shp = valid.shape
+    split_x = int(shp[1] * FACE_FRAC)
+
     low = np.zeros(shp + (3,), np.float32)
     high = np.zeros(shp + (3,), np.float32)
     wl = np.zeros(shp, np.float32)
     wh = np.zeros(shp, np.float32)
+
     Wmax = np.zeros(shp, np.float32)
     Wmax[valid] = np.maximum.reduce(ws).astype(np.float32)
+
+    T = np.zeros(shp + (3,), np.float32)
+    Wi = np.zeros(shp, np.float32)
+    L = np.empty(shp + (3,), np.float32)
+
     for c, w in zip(cols, ws):
-        T = np.zeros(shp + (3,), np.float32)
-        Wi = np.zeros(shp, np.float32)
+        T.fill(0.0)
+        Wi.fill(0.0)
         T[valid] = c
         Wi[valid] = w
         m = (Wi > 0).astype(np.float32)
-        den = cv2.GaussianBlur(m, (0, 0), BAND_SIGMA)[..., None]
-        L = cv2.GaussianBlur(T * m[..., None], (0, 0), BAND_SIGMA) / np.maximum(den, 1e-4)
+
+        # Sol yüz haritası (tek parça ada)
+        mf = m[:, :split_x]
+        den_f = np.maximum(cv2.GaussianBlur(mf, (0, 0), BAND_SIGMA_FACE), 1e-4)[..., None]
+        L[:, :split_x] = cv2.GaussianBlur(T[:, :split_x] * mf[..., None], (0, 0), BAND_SIGMA_FACE) / den_f
+
+        # Sağ şerit (xatlas adaları)
+        mr = m[:, split_x:]
+        den_r = np.maximum(cv2.GaussianBlur(mr, (0, 0), BAND_SIGMA_REST), 1e-4)[..., None]
+        L[:, split_x:] = cv2.GaussianBlur(T[:, split_x:] * mr[..., None], (0, 0), BAND_SIGMA_REST) / den_r
+
         H = (T - L) * m[..., None]
         low += L * Wi[..., None]
         wl += Wi
         sh = ((Wi / np.maximum(Wmax, 1e-6)) ** HIGH_POWER) * m
         high += H * sh[..., None]
         wh += sh
+
     out = low / np.maximum(wl, 1e-8)[..., None] + high / np.maximum(wh, 1e-12)[..., None]
-    return out[valid].astype(np.float32)
+    return np.clip(out[valid], 0.0, 1.0).astype(np.float32)
 
 
-def _smoothstep(e0, e1, x):
-    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def _delight_face(C, N, seen, face_tx, region):
-    """Hafif 2. derece Spherical Harmonics (SH) aydınlatma dengeleme + sürekli parlama yumuşatma."""
-    fit_mask = seen & face_tx
-    if fit_mask.sum() < 500:
+def _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region):
+    """Üçgen-sınırsız, burun-altı korumalı SH dengeleme + sürekli parlama onarımı."""
+    seen = Wsum > 0.25
+    fit_mask = seen & pure_skin_tx
+    if fit_mask.sum() < 400:
+        fit_mask = seen & face_tx
+    if fit_mask.sum() < 400:
         return C
-    Y_all = 0.299 * C[:, 0] + 0.587 * C[:, 1] + 0.114 * C[:, 2]
-    lo, hi = np.percentile(Y_all[fit_mask], [25, 92])
+
+    Y_all = 0.2126 * C[:, 0] + 0.7152 * C[:, 1] + 0.0722 * C[:, 2]
+    lo, hi = np.percentile(Y_all[fit_mask], [20, 90])
     sel = fit_mask & (Y_all >= lo) & (Y_all <= hi)
     if sel.sum() < 300:
         return C
@@ -192,23 +343,46 @@ def _delight_face(C, N, seen, face_tx, region):
     ten = region == 0
     if not ten.any():
         return C
+    # Aşağı bakan burun deliği ve çene altı gölgelerini yapay aydınlatmadan koru
+    down_guard = _smoothstep(-0.42, -0.05, N[ten, 1]).astype(np.float32)
     pred = sh_basis(N[ten]).astype(np.float32) @ coef
     fit_idx = np.nonzero(fit_mask)[0][::8]
     med = float(np.median(sh_basis(N[fit_idx]).astype(np.float32) @ coef))
-    if med > 1e-3:
-        ratio = np.clip(pred / med, 0.82, 1.22).astype(np.float32)
-        C[ten] = np.clip(C[ten] / (ratio[:, None] ** 0.38), 0, 255)
+    if med > 1e-4:
+        ratio = np.clip(pred / med, 0.80, 1.25).astype(np.float32)
+        strength = (0.36 * delight_w[ten] * down_guard)[:, None]
+        C[ten] = np.clip(C[ten] / (ratio[:, None] ** strength), 0.0, 1.0)
 
-    # Sürekli yumuşak parlama yumuşatma (eşik basamağı olmadan)
+    # Sürekli, sınırsız parlama onarımı (referans istatistik saf-ten üzerinden, uygulama sürekli ağırlıkla)
+    ref_mask = seen & pure_skin_tx
+    if ref_mask.sum() < 200:
+        return C
+    C_ref = C[ref_mask]
+    Y_ref = 0.2126 * C_ref[:, 0] + 0.7152 * C_ref[:, 1] + 0.0722 * C_ref[:, 2]
+    y92 = float(np.percentile(Y_ref, 92))
+    non_hl = (Y_ref <= y92) & (Y_ref > 0.02)
+    med_chroma = None
+    if non_hl.any():
+        med_col = np.median(C_ref[non_hl][::8], 0)
+        med_y = max(float(0.2126 * med_col[0] + 0.7152 * med_col[1] + 0.0722 * med_col[2]), 1e-4)
+        med_chroma = (med_col / med_y).astype(np.float32)
+
     C_ten = C[ten]
-    Y_ten = 0.299 * C_ten[:, 0] + 0.587 * C_ten[:, 1] + 0.114 * C_ten[:, 2]
-    y92 = float(np.percentile((0.299 * C[:, 0] + 0.587 * C[:, 1] + 0.114 * C[:, 2])[fit_mask], 92))
+    Y_ten = 0.2126 * C_ten[:, 0] + 0.7152 * C_ten[:, 1] + 0.0722 * C_ten[:, 2]
     mx = C_ten.max(1)
     mn = C_ten.min(1)
-    sat = (mx - mn) / (mx + 1.0)
-    k = _smoothstep(0.0, 18.0, Y_ten - y92) * _smoothstep(0.32, 0.16, sat)
-    Y_new = Y_ten - 0.42 * k * np.maximum(Y_ten - y92, 0.0)
-    C[ten] = np.clip(C_ten * (Y_new / np.maximum(Y_ten, 1.0))[:, None], 0, 255)
+    sat = (mx - mn) / (mx + 1e-4)
+    w_hl = hl_w[ten] * np.clip(Wsum[ten] / 0.25, 0.0, 1.0) * down_guard
+    k = w_hl * _smoothstep(0.0, 0.10, Y_ten - y92) * _smoothstep(0.30, 0.14, sat)
+    if np.any(k > 1e-3):
+        Y_new = Y_ten - 0.42 * k * np.maximum(Y_ten - y92, 0.0)
+        if med_chroma is not None:
+            cur_chroma = C_ten / np.maximum(Y_ten, 1e-4)[:, None]
+            bk = (0.55 * k)[:, None]
+            new_chroma = (1.0 - bk) * cur_chroma + bk * med_chroma[None, :]
+            C[ten] = np.clip(new_chroma * Y_new[:, None], 0.0, 1.0)
+        else:
+            C[ten] = np.clip(C_ten * (Y_new / np.maximum(Y_ten, 1e-4))[:, None], 0.0, 1.0)
     return C
 
 
@@ -225,7 +399,7 @@ def _get_noise_textures():
         n2 = _tile_blur_256(rng.standard_normal((256, 256)).astype(np.float32), 3.5, 18.0)
         h_tex = 0.65 * (n1 / (n1.std() + 1e-6)) + 0.35 * (n2 / (n2.std() + 1e-6))
         s_raw = _tile_blur_256(rng.standard_normal((256, 256)).astype(np.float32), 1.3, 1.3)
-        s_tex = (s_raw / (s_raw.std() + 1e-6)) * 2.5
+        s_tex = (s_raw / (s_raw.std() + 1e-6)) * 0.0025
         _noise_cache["h"] = h_tex.astype(np.float32)
         _noise_cache["s"] = s_tex.astype(np.float32)
     return _noise_cache["h"], _noise_cache["s"]
@@ -244,9 +418,45 @@ def _sample_wrap_256(tex, u, v):
             + (tex[y1, x0] * (1.0 - fx) + tex[y1, x1] * fx) * fy)
 
 
-def _synth_back_fill(P, hair_prob, skin, hair_palette):
-    """Kafanın arkasındaki ve kenarlarındaki görünmeyen bölgeler için 3B-dikişsiz otomatik dolgu:
-    anizotropik saç gürültüsüyle doğal saç telleri + ense geçişi + organik mikro ten dokusu."""
+def _diffuse_skin_3d(C, Wsum, B, reg, skin_global):
+    """3B mesh komşuluk grafında harmonik ten dolgusu:
+    çene altı sakalı sakal tonunda, burun altı gölgede, boyun/kulak kendi yerel renginde dolar."""
+    n_v = reg["n_verts"]
+    tv = reg["tv"]
+    skin_node = reg["skin_node"]
+    skin_adj = reg["skin_adj"]
+    skin_deg = reg["skin_deg"]
+
+    obs = (reg["region"] == 0) & (Wsum > 0.015)
+    v_num = np.zeros((n_v, 3), np.float32)
+    v_den = np.zeros(n_v, np.float32)
+    if obs.any():
+        tv_o = tv[obs]
+        B_o = B[obs]
+        W_o = Wsum[obs]
+        C_o = C[obs]
+        for k in range(3):
+            wk = W_o * B_o[:, k]
+            np.add.at(v_num, tv_o[:, k], C_o * wk[:, None])
+            np.add.at(v_den, tv_o[:, k], wk)
+
+    known = (v_den > 1e-5) & skin_node
+    v_col = np.broadcast_to(skin_global[None, :], (n_v, 3)).copy()
+    v_col[known] = v_num[known] / v_den[known, None]
+
+    unknown = skin_node & ~known
+    has_nbr = unknown & (skin_deg > 0)
+    if has_nbr.any():
+        deg_safe = np.maximum(skin_deg, 1.0)[:, None]
+        for _ in range(40):
+            nbr_avg = (skin_adj @ v_col) / deg_safe
+            v_col[has_nbr] = nbr_avg[has_nbr]
+
+    return np.clip((v_col[tv] * B[..., None]).sum(1), 0.0, 1.0).astype(np.float32)
+
+
+def _synth_back_fill(P, hair_prob, skin_3d, wt_valid, face_tx, hair_palette):
+    """3B-dikişsiz arka dolgu: yerel 3B ten rengi + yalnızca uzak görünmeyen bölgelerde ince doku."""
     c = P.mean(0)
     d = P - c
     r = np.linalg.norm(d, axis=1) + 1e-8
@@ -257,8 +467,10 @@ def _synth_back_fill(P, hair_prob, skin, hair_palette):
     v = np.clip(el / np.pi + 0.5, 0.0, 0.999)
     h_noise, s_noise = _get_noise_textures()
 
-    skin_micro = _sample_wrap_256(s_noise, (u * 3.0) % 1.0, (v * 3.0) % 1.0)
-    skin_tex = np.clip(skin[None, :] + skin_micro[:, None], 0, 255).astype(np.float32)
+    # Yüz/çene altı/burun deliği içindeki küçük boşluklara yapay gürültü basma
+    noise_mask = np.clip(1.0 - wt_valid * 2.0, 0.0, 1.0) * (1.0 - face_tx.astype(np.float32))
+    skin_micro = _sample_wrap_256(s_noise, (u * 3.0) % 1.0, (v * 3.0) % 1.0) * noise_mask
+    skin_tex = np.clip(skin_3d + skin_micro[:, None], 0.0, 1.0).astype(np.float32)
 
     if hair_palette is not None:
         hp_arr = np.asarray(hair_palette, dtype=np.float32)
@@ -275,7 +487,31 @@ def _synth_back_fill(P, hair_prob, skin, hair_palette):
         hair_tex = skin_tex
         hp = np.zeros((len(P), 1), np.float32)
 
-    return np.clip(hp * hair_tex + (1.0 - hp) * skin_tex, 0, 255).astype(np.float32)
+    return np.clip(hp * hair_tex + (1.0 - hp) * skin_tex, 0.0, 1.0).astype(np.float32)
+
+
+def _dilate_gutter(out, valid, iters=8):
+    """Tam 2048 px çözünürlükte ada kenarlarını 8 px taşırır; kalan uzak boşluğu 512 push-pull doldurur."""
+    padded = out.copy()
+    mask = valid.copy()
+    for _ in range(iters):
+        mf = mask.astype(np.float32)
+        den = cv2.boxFilter(mf, -1, (3, 3), normalize=False)
+        num = cv2.boxFilter(padded * mf[..., None], -1, (3, 3), normalize=False)
+        grow = (~mask) & (den > 1e-4)
+        if not grow.any():
+            break
+        padded[grow] = num[grow] / den[grow, None]
+        mask |= grow
+
+    if not mask.all():
+        mf = mask.astype(np.float32)
+        out_s = cv2.resize(padded * mf[..., None], (512, 512), interpolation=cv2.INTER_AREA)
+        mf_s = cv2.resize(mf, (512, 512), interpolation=cv2.INTER_AREA)
+        pad_s = push_pull(out_s / np.maximum(mf_s, 1e-4)[..., None], (mf_s > 0.05).astype(np.float32))
+        pad_full = cv2.resize(pad_s, (TEX_SIZE, TEX_SIZE), interpolation=cv2.INTER_LINEAR)
+        padded = np.where(mask[..., None], padded, pad_full)
+    return padded
 
 
 def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palette=None, hair_masks=None, log=print):
@@ -289,10 +525,24 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     P = (A[F] * B[..., None]).sum(1)
     N = (vn[F] * B[..., None]).sum(1)
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
-    region, face_tx, reject_hair_tx, hair_prob = _texel_regions(uv, F, B)
 
-    vf_blur = cv2.GaussianBlur(valid.astype(np.float32), (0, 0), VIS_FEATHER)
-    cols, vis_raw_list, vis_nohair_list, cos_w_list = [], [], [], []
+    reg = _texel_regions(uv, F, B)
+    region = reg["region"]
+    face_tx = reg["face_tx"]
+    pure_skin_tx = reg["pure_skin_tx"]
+    delight_w = reg["delight_w"]
+    hl_w = reg["hl_w"]
+    reject_hair_w = reg["reject_hair_w"]
+    hair_prob = reg["hair_prob"]
+
+    split_x = int(TEX_SIZE * FACE_FRAC)
+    face_chart_map = np.zeros(valid.shape, bool)
+    face_chart_map[:, :split_x] = True
+    vf = valid.astype(np.float32)
+    face_vf_blur = cv2.GaussianBlur(vf[:, :split_x], (0, 0), VIS_FEATHER_FACE)
+    rest_vf_blur = cv2.GaussianBlur(vf[:, split_x:], (0, 0), VIS_FEATHER_REST)
+
+    cols, vis_raw_list, hair_hit_list, vis_clean_list, cos_w_list = [], [], [], [], []
     for vi, (cam, img) in enumerate(zip(cams, images)):
         px, depth = cam.project(P)
         inside = (px[:, 0] >= 1) & (px[:, 1] >= 1) & (px[:, 0] < cam.W - 2) & (px[:, 1] < cam.H - 2)
@@ -302,58 +552,75 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
             xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
             yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
             vis_raw &= m[yi, xi]
-        vis_nohair = vis_raw.copy()
+        hair_hit = np.zeros_like(vis_raw)
         if hair_masks is not None:
             hm = cv2.dilate(hair_masks[vi].astype(np.uint8), np.ones((2 * HAIR_DILATE + 1,) * 2, np.uint8))
             xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
             yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
-            hit = reject_hair_tx & (hm[yi, xi] > 0) & vis_raw
-            vis_nohair &= ~hit
-            if hit.any():
-                log(f"görünüm {vi}: {hit.sum()} yüz texeline saç yazılmadı")
+            hair_hit = (hm[yi, xi] > 0) & vis_raw
+            inner_hit = (reject_hair_w > 0.5) & hair_hit
+            if inner_hit.any():
+                log(f"görünüm {vi}: {inner_hit.sum()} iç yüz texelinde saç bastırıldı")
         d = (cam.center()[None] - P).astype(np.float32)
         d /= np.linalg.norm(d, axis=1, keepdims=True) + 1e-12
         cos = (N * d).sum(1)
-        cos_w_list.append(np.clip((cos - 0.15) / 0.85, 0, 1) ** 4)
+        cos_w_list.append(np.clip((cos - 0.14) / 0.86, 0.0, 1.0) ** 3.2)
         vis_raw_list.append(vis_raw)
-        vis_nohair_list.append(vis_nohair)
-        cols.append(_bilinear(img, px))
+        hair_hit_list.append(hair_hit)
+        vis_clean_list.append(vis_raw & ~(hair_hit & (reject_hair_w > 0.5)))
+        cols.append(_bilinear(_SRGB_TO_LIN_LUT[img], px))
 
-    any_skin = np.any(vis_nohair_list, axis=0)
+    any_clean = np.any(vis_clean_list, axis=0)
     ws = []
     for vi in range(len(cams)):
-        vis = np.where(any_skin, vis_nohair_list[vi], vis_raw_list[vi])
-        ws.append((cos_w_list[vi] * _feather(vis, valid, vf_blur)).astype(np.float32))
+        # İç yüzde (reject_hair_w > 0.85) sert feather kesimi, alın saç çizgisi boyunca sürekli (1 - reject_hair_w) sönümü
+        vis_eff = np.where(any_clean, vis_raw_list[vi] & ~(hair_hit_list[vi] & (reject_hair_w > 0.85)), vis_raw_list[vi])
+        hair_suppress = np.where(any_clean & hair_hit_list[vi], 1.0 - reject_hair_w, 1.0).astype(np.float32)
+        ws.append((cos_w_list[vi] * _feather(vis_eff, valid, face_vf_blur, rest_vf_blur) * hair_suppress).astype(np.float32))
 
-    _equalize_views(cols, ws, log)
+    _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log)
 
     Wsum = np.sum(ws, 0)
     C = _multiband(cols, ws, valid)
-    seen = Wsum > 0.3
-    C = _delight_face(C, N, seen, face_tx, region)
+    C = _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region)
 
     tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.float32)
     wt = np.zeros((TEX_SIZE, TEX_SIZE), np.float32)
     tex[valid] = C
-    wt[valid] = np.clip(Wsum / 0.05, 0, 1)  # az görülen texeller yumuşakça komşulardan dolsun
+    wt_valid = np.clip(Wsum / 0.025, 0.0, 1.0)
+    wt[valid] = wt_valid
     out = push_pull(tex, wt)
 
-    # Görülmeyen bölgeler (ense, kafa üstü, kulak arkası): 3B-dikişsiz otomatik saç + ten dolgusu
-    skin = np.median(C[seen & (region == 0)], 0) if (seen & (region == 0)).sum() > 100 else np.median(C[seen], 0)
-    if hair_palette is None and hair_color is not None:
-        hc = np.asarray(hair_color, dtype=np.float32)
-        hair_palette = np.stack([hc * 0.82, hc, np.clip(hc * 1.15, 0, 255)])
-    fill_col = _synth_back_fill(P, hair_prob, skin, hair_palette)
+    # Görülmeyen bölgeler (çene altı sakalı, burun deliği, boyun/kulak): 3B mesh harmonik ten dolgusu
+    seen = Wsum > 0.25
+    pure_seen = seen & pure_skin_tx
+    skin_seen = seen & (region == 0)
+    if pure_seen.sum() > 100:
+        skin_global = np.median(C[pure_seen], 0)
+    elif skin_seen.sum() > 100:
+        skin_global = np.median(C[skin_seen], 0)
+    else:
+        skin_global = np.median(C[seen], 0) if seen.any() else np.array([0.45, 0.30, 0.22], np.float32)
+
+    skin_3d = _diffuse_skin_3d(C, Wsum, B, reg, skin_global)
+
+    if hair_palette is not None:
+        hair_palette_lin = _srgb_vec_to_lin(hair_palette)
+    elif hair_color is not None:
+        hc = _srgb_vec_to_lin(hair_color)
+        hair_palette_lin = np.stack([hc * 0.72, hc, np.clip(hc * 1.25, 0.0, 1.0)])
+    else:
+        hair_palette_lin = None
+    fill_col = _synth_back_fill(P, hair_prob, skin_3d, wt_valid, face_tx, hair_palette_lin)
 
     fill_full = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.float32)
     fill_full[valid] = fill_col
-    vf = valid.astype(np.float32)
     fill_s = cv2.resize(fill_full, (512, 512), interpolation=cv2.INTER_AREA)
     vf_s = cv2.resize(vf, (512, 512), interpolation=cv2.INTER_AREA)
     fill_bg = cv2.resize(push_pull(fill_s, vf_s), (TEX_SIZE, TEX_SIZE), interpolation=cv2.INTER_LINEAR)
     fill_full = np.where(valid[..., None], fill_full, fill_bg)
 
-    a = gutter_alpha(wt, valid)
+    a = gutter_alpha(wt, valid, face_chart_map=face_chart_map)
     a_scalp = np.clip(
         cv2.GaussianBlur(wt * vf, (0, 0), 4.0) / np.maximum(cv2.GaussianBlur(vf, (0, 0), 4.0), 1e-4),
         0, 1,
@@ -361,21 +628,16 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     scalp_map = np.zeros(valid.shape, bool)
     scalp_map[valid] = region == 1
     a = np.where(scalp_map, a_scalp, a)
-    # Göz küresinin fotoğraflarda göz kapağı altında kalan kısmı ten rengiyle değil, göz küresinden dolar
     eye = np.zeros(valid.shape, bool)
     eye[valid] = region == 2
     a = np.where(eye, 1.0, a)[..., None]
-    out = a * out + (1 - a) * fill_full
+    out = a * out + (1.0 - a) * fill_full
 
-    # Kenar taşırma: atlas dışı texeller en yakın adanın rengini alır (valid texeller korunur)
-    out_s = cv2.resize(out * vf[..., None], (512, 512), interpolation=cv2.INTER_AREA)
-    vf_s2 = cv2.resize(vf, (512, 512), interpolation=cv2.INTER_AREA)
-    pad_s = push_pull(out_s / np.maximum(vf_s2, 1e-4)[..., None], (vf_s2 > 0.05).astype(np.float32))
-    pad_full = cv2.resize(pad_s, (TEX_SIZE, TEX_SIZE), interpolation=cv2.INTER_LINEAR)
-    out = np.where(valid[..., None], out, pad_full)
+    # Tam 2048 px çözünürlükte ada kenarı taşırma + uzak boşluk için 512 yedeği
+    out = _dilate_gutter(out, valid)
 
     coverage = float((Wsum > 1e-3).mean())
-    return np.clip(out, 0, 255).astype(np.uint8), coverage
+    return _lin_to_srgb(out), coverage
 
 
 def export_glb(verts, uv, tex_rgb) -> bytes:

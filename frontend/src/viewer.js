@@ -2,7 +2,14 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import {
+  createSkinAppearance,
+  createSkinMaterial,
+  applyMaterialPreset,
+  disposeBumpCache,
+  readBeforeTextureRunId,
+  resolveSkinPreset,
+} from "./skinAppearance.js";
 
 // FLAME çerçevesi: y yukarı, yüz +z'ye bakar, +x kişinin solu.
 const D = 0.78;
@@ -24,18 +31,10 @@ export class Viewer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 0.98;
     this.scene = new THREE.Scene();
 
-    // Stüdyo IBL ortam yansıması (film kalitesinde gerçekçi deri ve göz derinliği)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const env = new RoomEnvironment();
-    this._envRT = pmrem.fromScene(env, 0.04);
-    env.dispose();
-    pmrem.dispose();
-    this.scene.environment = this._envRT.texture;
-    this.scene.environmentIntensity = 0.55;
     this.camera = new THREE.PerspectiveCamera(24, 1, 0.01, 10);
     this.target = new THREE.Vector3(0, -0.005, 0.02);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -43,14 +42,19 @@ export class Viewer {
     this.controls.enableDamping = true;
     this.controls.minDistance = 0.2;
     this.controls.maxDistance = 1.5;
-    // 3 noktalı sinematik stüdyo ışığı: dengeli ortam + sıcak Key + serin Fill + arka kenar Rim
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa6b2, 1.15));
-    this.headlight = new THREE.DirectionalLight(0xfff8f0, 1.15);
-    this.fillLight = new THREE.DirectionalLight(0xe8f1ff, 0.48);
-    this.rimLight = new THREE.DirectionalLight(0xdbeafe, 0.85);
-    this.scene.add(this.headlight, this.fillLight, this.rimLight);
     this.mode = "after";
     this.studioTheme = "dark";
+    this.appearance = createSkinAppearance(this.renderer, this.scene, canvas.parentElement, (id) => this.setSkinPreset(id));
+    this.hemiLight = this.appearance.lights.hemi;
+    this.headlight = this.appearance.lights.key;
+    this.fillLight = this.appearance.lights.fill;
+    this.rimLight = this.appearance.lights.rim;
+    this.skinPreset = this.appearance.initialPreset;
+    this.appearance.applyScene(this.skinPreset, this.studioTheme);
+    this._baseTex = null;
+    this._bumpCache = null;
+    this._beforeTex = null;
+    this._beforeBumpCache = null;
     this.split = 0.5;
     this.tween = null;
     this.showDiffMap = false;
@@ -89,22 +93,28 @@ export class Viewer {
     tex.anisotropy = 8;
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
-    const bumpTex = this._buildMicroBumpTexture(tex);
-    // Ten: IBL + hafif clearcoat nem parıltısı + mikro-bump gözenek/kaş/sakal derinliği + kadife sheen
-    const mat = new THREE.MeshPhysicalMaterial({
-      map: tex,
-      bumpMap: bumpTex,
-      bumpScale: bumpTex ? 0.00075 : 0,
-      roughness: 0.58,
-      metalness: 0,
-      specularIntensity: 0.42,
-      clearcoat: 0.06,
-      clearcoatRoughness: 0.42,
-      sheen: 0.38,
-      sheenRoughness: 0.78,
-      sheenColor: new THREE.Color(0xffd9c7),
-    });
+    const nextBumpCache = {};
+    const mat = createSkinMaterial(tex, this.skinPreset, nextBumpCache);
     const matAfter = mat.clone();
+    let beforeTex = null;
+    let nextBeforeBumpCache = null;
+    const beforeRunId = readBeforeTextureRunId();
+    if (beforeRunId) {
+      try {
+        beforeTex = await new THREE.TextureLoader().loadAsync(`/api/runs/${beforeRunId}/texture.jpg`);
+        beforeTex.flipY = tex.flipY;
+        beforeTex.colorSpace = THREE.SRGBColorSpace;
+        beforeTex.anisotropy = 8;
+        beforeTex.generateMipmaps = true;
+        beforeTex.minFilter = THREE.LinearMipmapLinearFilter;
+        nextBeforeBumpCache = {};
+        mat.map = beforeTex;
+        applyMaterialPreset(mat, beforeTex, this.skinPreset, nextBeforeBumpCache);
+      } catch {
+        beforeTex = null;
+        nextBeforeBumpCache = null;
+      }
+    }
     this.showDiffMap = false;
     src.material.dispose(); // dokusu yeni malzemeye geçti
     if (this.before) {
@@ -112,11 +122,19 @@ export class Viewer {
       this.scene.remove(this.before, this.after);
       this.before.geometry.dispose();
       this.after.geometry.dispose();
-      this.before.material.map?.dispose();
-      this.before.material.bumpMap?.dispose();
+      this.after.material.map?.dispose();
+      if (this._beforeTex && this._beforeTex !== this._baseTex) {
+        this._beforeTex.dispose();
+      }
+      disposeBumpCache(this._bumpCache);
+      disposeBumpCache(this._beforeBumpCache);
       this.before.material.dispose();
       this.after.material.dispose();
     }
+    this._baseTex = tex;
+    this._bumpCache = nextBumpCache;
+    this._beforeTex = beforeTex;
+    this._beforeBumpCache = nextBeforeBumpCache;
     this.meta = meta;
     this.vmap = Int32Array.from(meta.vmap);
     this.nFlame = this.vmap.reduce((m, v) => Math.max(m, v), 0) + 1;
@@ -266,58 +284,34 @@ export class Viewer {
                    tfrom: this.controls.target.clone() };
   }
 
-  _buildMicroBumpTexture(tex) {
-    const img = tex?.image;
-    if (!img) return null;
-    try {
-      const sz = 512;
-      const c = document.createElement("canvas");
-      c.width = sz;
-      c.height = sz;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0, sz, sz);
-      const id = ctx.getImageData(0, 0, sz, sz);
-      const d = id.data;
-      const luma = new Float32Array(sz * sz);
-      for (let i = 0; i < luma.length; i++) {
-        luma[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-      }
-      // 3x3 yüksek-frekans kabartma: gözenek, kaş ve sakal derinliğini çıkarır
-      for (let y = 1; y < sz - 1; y++) {
-        for (let x = 1; x < sz - 1; x++) {
-          const i = y * sz + x;
-          const avg = (luma[i - 1] + luma[i + 1] + luma[i - sz] + luma[i + sz]) * 0.25;
-          const hp = Math.max(0, Math.min(255, Math.round(128 + (luma[i] - avg) * 2.2)));
-          d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = hp;
-          d[i * 4 + 3] = 255;
-        }
-      }
-      ctx.putImageData(id, 0, 0);
-      const bump = new THREE.CanvasTexture(c);
-      bump.flipY = tex.flipY;
-      bump.anisotropy = 4;
-      bump.needsUpdate = true;
-      return bump;
-    } catch {
-      return null;
+  setSkinPreset(presetId) {
+    this.skinPreset = resolveSkinPreset(presetId);
+    this.appearance.applyScene(this.skinPreset, this.studioTheme);
+    if (this.before && this.after && this._baseTex) {
+      const bTex = this._beforeTex || this._baseTex;
+      const bCache = this._beforeTex ? this._beforeBumpCache : this._bumpCache;
+      applyMaterialPreset(this.before.material, bTex, this.skinPreset, bCache);
+      applyMaterialPreset(this.after.material, this._baseTex, this.skinPreset, this._bumpCache);
     }
+    this._updateLightsForCamera();
+    this.dirty = true;
+    return this.skinPreset;
+  }
+
+  getSkinPreset() {
+    return this.skinPreset;
   }
 
   setStudioTheme(theme) {
     this.studioTheme = theme === "light" ? "light" : "dark";
+    this.appearance.applyScene(this.skinPreset, this.studioTheme);
     this.dirty = true;
   }
 
   setMode(mode) { this.mode = mode; this.dirty = true; }
 
   _updateLightsForCamera() {
-    const dir = this.camera.position.clone().sub(this.target).normalize();
-    const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
-    const up = this.camera.up.clone().normalize();
-    // Key ışık: hafif sağ-üstten; Fill: karşı yandan; Rim: arka kenardan
-    this.headlight.position.copy(this.target).addScaledVector(dir, 0.95).addScaledVector(right, 0.28).addScaledVector(up, 0.34);
-    this.fillLight.position.copy(this.target).addScaledVector(dir, 0.75).addScaledVector(right, -0.55).addScaledVector(up, 0.08);
-    this.rimLight.position.copy(this.target).addScaledVector(dir, -0.85).addScaledVector(right, -0.32).addScaledVector(up, 0.42);
+    this.appearance.positionLights(this.camera.position, this.camera.up, this.target, this.skinPreset);
   }
 
   _tick(now) {
@@ -391,11 +385,7 @@ export class Viewer {
     const prevBeforeVis = this.before.visible;
     const prevAfterVis = this.after.visible;
 
-    const cdir = cam.position.clone().sub(this.target).normalize();
-    const cright = new THREE.Vector3().crossVectors(cam.up, cdir).normalize();
-    this.headlight.position.copy(this.target).addScaledVector(cdir, 0.95).addScaledVector(cright, 0.28).addScaledVector(cam.up, 0.34);
-    this.fillLight.position.copy(this.target).addScaledVector(cdir, 0.75).addScaledVector(cright, -0.55).addScaledVector(cam.up, 0.08);
-    this.rimLight.position.copy(this.target).addScaledVector(cdir, -0.85).addScaledVector(cright, -0.32).addScaledVector(cam.up, 0.42);
+    this.appearance.positionLights(cam.position, cam.up, this.target, this.skinPreset);
 
     r.setScissorTest(false);
     r.setPixelRatio(1);
@@ -429,7 +419,7 @@ export class Viewer {
     const cleanGeo = this.after.geometry.clone();
     cleanGeo.deleteAttribute("color");
     const exportMat = new THREE.MeshStandardMaterial({
-      map: this.before.material.map,
+      map: this.after.material.map,
       roughness: 0.62,
       metalness: 0,
       vertexColors: false,
