@@ -312,7 +312,8 @@ function buildTools() {
     el.className = "tool";
     el.innerHTML = `<div class="tool-head"><span>${t.name}</span><span class="tool-val"></span></div>
       <input type="range" min="${t.min}" max="${t.max}" step="${step}" value="0">
-      <div class="tool-range"><span>${t.min} ${t.unit}</span><span>${t.max > 0 ? "+" : ""}${t.max} ${t.unit}</span></div>`;
+      <div class="tool-range"><span>${t.min} ${t.unit}</span><span>${t.max > 0 && t.min < 0 ? "+" : ""}${t.max} ${t.unit}</span></div>${
+        t.deviation_mm !== undefined ? `<div class="tool-range"><span>Ölçülen sapma: ${fmt(t.deviation_mm)} mm (%100 bunu sıfırlar)</span></div>` : ""}`;
     const input = el.querySelector("input");
     const val = el.querySelector(".tool-val");
     const pct = (x) => `${((x - t.min) / (t.max - t.min)) * 100}%`;
@@ -320,7 +321,7 @@ function buildTools() {
     input.style.setProperty("--z", pct(z));
     const show = () => {
       const v = values[t.id];
-      val.textContent = `${v > 0 ? "+" : ""}${fmt(v)} ${t.unit}`;
+      val.textContent = `${v > 0 && t.min < 0 ? "+" : ""}${fmt(v)} ${t.unit}`;
       input.style.setProperty("--a", pct(Math.min(v, z)));
       input.style.setProperty("--b", pct(Math.max(v, z)));
       el.classList.toggle("changed", v !== 0);

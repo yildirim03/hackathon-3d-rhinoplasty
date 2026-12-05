@@ -41,6 +41,11 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     # burun kenarına uzaklık -> yumuşak sınır
     d_in, _ = cKDTree(P[~is_nose]).query(P)
     b = np.where(is_nose, smoothstep(0.0, 6.0, d_in), 0.0)
+    # Ucu taşıyan araçlar için geniş taban geçişi: burun tabanı (subnasale, delik tabanı, kanat birleşimi)
+    # yüze yapışık kalır, ağırlık maske kenarından uca uzaklığın ~%75'i boyunca artar. 6 mm'lik b ile
+    # 5 mm'lik uç hareketi o dar şeride yığılıp deriyi %20'ye sıkıştırıyor, kırışık/katlanma yapıyordu.
+    ramp_len = float(np.clip(0.75 * d_in[V_NOSE_TIP], 8.0, 16.0))
+    b_base = np.where(is_nose, smoothstep(0.0, ramp_len, d_in), 0.0)
 
     T, Rt, S, Col = P[V_NOSE_TIP], P[V_NOSE_ROOT], P[V_SUBNASALE], P[V_COLUMELLA]
     axis = T - Rt
@@ -117,7 +122,7 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
 
     # 2) Uç çıkıklığı (burun uzunluğuna uyarlı yarıçap)
     r_tip = np.clip(0.28 * L, 8.5, 13.0)
-    w = norm1(b * gauss(dT, r_tip) * smoothstep(0.25, 0.75, t))
+    w = norm1(b_base * gauss(dT, r_tip) * smoothstep(0.25, 0.75, t))
     add("uc_cikiklik", "Burun ucu çıkıklığı", "mm", -5, 4, "profil", "translate", w, dir=[0.0, 0.0, 1.0])
 
     # 3) Uç kalkıklığı (uç-kolumella lobül segmenti ve burun uzunluğuna uyarlı pivot)
@@ -127,7 +132,7 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     d_lobule = np.linalg.norm(P - (T + u_lob[:, None] * seg), axis=1)
     r_rot = np.clip(0.32 * L, 10.0, 14.5)
     pivot = np.array([T[0], S[1] + 0.15 * L, S[2] - 0.16 * L])
-    w = norm1(b * gauss(d_lobule, r_rot) * smoothstep(0.40, 0.78, t))
+    w = norm1(b_base * gauss(d_lobule, r_rot) * smoothstep(0.40, 0.78, t))
     add("uc_kalkiklik", "Burun ucu kalkıklığı", "°", -15, 20, "profil", "rotate", w,
         pivot=(pivot / 1000).tolist(), axis=[1.0, 0.0, 0.0])
 
@@ -161,14 +166,18 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     d_lip = cKDTree(P[masks["lips"]]).query(P)[0]
     guard = smoothstep(1.0, 6.0, d_eye) * smoothstep(1.0, 5.0, d_lip)
 
-    # 7) Burun kökü yüksekliği: gözler arasındaki başlangıç noktası öne/arkaya
+    # 7) Burun kökü yüksekliği: gözler arasındaki başlangıç noktası öne/arkaya. FLAME eye_region maskesi
+    # kökü de kapsadığından (guard kökte 0, araç kökü oynatamıyor, etkisi ~7 mm aşağı sırta kayıyordu)
+    # burada yalnız göz kürelerine yakınlık (kapaklar) korunur; kök göz küresinden ~30 mm uzakta.
+    d_ball = cKDTree(P[np.r_[masks["left_eyeball"], masks["right_eyeball"]]]).query(P)[0]
+    guard_root = smoothstep(4.0, 12.0, d_ball) * smoothstep(1.0, 5.0, d_lip)
     r_root = np.clip(0.22 * L, 7.0, 10.0)
-    w = norm1(face * guard * gauss(np.linalg.norm(P - Rt, axis=1), r_root) * gauss(x_loc, 9.0)
+    w = norm1(face * guard_root * gauss(np.linalg.norm(P - Rt, axis=1), r_root) * gauss(x_loc, 9.0)
               * smoothstep(-0.35, -0.05, t) * smoothstep(0.55, 0.25, t))
     add("kok", "Burun kökü", "mm", -3, 3, "profil", "translate", w, level="ek", dir=[0.0, 0.0, 1.0])
 
-    # 8) Burun uzunluğu: uç kök->uç ekseni boyunca uzar/kısalır, kökte sıfır
-    w = norm1(b * guard * smoothstep(0.05, 0.85, t) * gauss(x_loc, 0.45 * W_alar))
+    # 8) Burun uzunluğu: uç kök->uç ekseni boyunca uzar/kısalır, kökte sıfır; taban yüze yapışık (b_base)
+    w = norm1(b_base * guard * smoothstep(0.05, 0.85, t) * gauss(x_loc, 0.45 * W_alar))
     add("uzunluk", "Burun uzunluğu", "mm", -5, 5, "profil", "translate", w, level="ek", dir=a.tolist())
 
     # 9) Delikler arası köprü (kolumella): yandan görünürlüğü için aşağı/yukarı
@@ -199,8 +208,10 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
         dir=[-sgn_dev, 0.0, 0.0], deviation_mm=round(float(np.max(np.abs(dev[is_nose]))), 2))
 
     # 12) Uç üstü çukurluğu (supratip): + değer çukuru derinleştirir
-    w = norm1(b * window(t, 0.78, 0.20) * gauss(x_loc, 6.0) * smoothstep(-6.0, -1.0, h))
-    add("uc_ustu", "Uç üstü çukurluğu", "mm", -2, 2, "capraz", "translate", w, level="ek", dir=(-nd).tolist())
+    # pencere 0.20 -> 0.26: kaba FLAME ağında 3-4 üçgenlik alan köşeli "V" çentik veriyordu; uçta ağırlık ~0.06
+    w = norm1(b * window(t, 0.78, 0.26) * gauss(x_loc, 7.0) * smoothstep(-6.0, -1.0, h))
+    # referans görünüm profil: çukur sırt çizgisinde, 45°den bakınca 2 mm'lik değişim neredeyse görünmüyor
+    add("uc_ustu", "Uç üstü çukurluğu", "mm", -2, 2, "profil", "translate", w, level="ek", dir=(-nd).tolist())
 
     rhinion = np.asarray(mp_lmk3d[195]) if 195 in mp_lmk3d else (Rt + T) / 2000.0
     keypoints = dict(

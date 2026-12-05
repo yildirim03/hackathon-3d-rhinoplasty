@@ -28,7 +28,8 @@ flowchart LR
 | Çok açılı oturtma | FLAME şekil, ifade, çene ve görünüm başına kamera; 105 yüz noktası + kayan yanak/çene konturu | `backend/fit.py` |
 | Burun ince ayarı | Model silüeti ile fotoğraftaki SAM sınırı iki yönlü eşleştirilir (ICP; ters yön burun altı gibi içbükey yerleri yakalar); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
 | Yoğun burun ipuçları (Pixel3DMM) | Her görünümde piksel başına yüzey normali (FLAME çerçevesi) modelin normaliyle karşılaştırılır; burun sırtındaki kemer/çukur gibi silüette görünmeyen iç şekli verir. 45° görünümlerde burun pikselleri için FLAME UV eşleşmesi, MediaPipe'ın çaprazda zayıf kalan burun noktalarını tamamlar (sentetik yer gerçeğinde burun hatası: MediaPipe 4,2 mm, UV 3,2–4,4 mm). Gölgeli sentetik test: 0,87 → 0,81 mm. Ağırlıklar yoksa adım atlanır | `backend/p3dmm.py`, `backend/fit.py` |
-| Profil (±90°, isteğe bağlı) | Tam profilde yüz noktaları güvenilmediği için yalnız silüet kullanılır: kamera, ön kameranın başın dikey ekseni etrafında 90° döndürülmesiyle başlar, burun ucu silüetin uç noktasına taşınır ve silüete hizalanır (ICP). Hizalama tutmazsa ya da MediaPipe fotoğrafı profilden az dönük ölçerse fotoğraf atlanır. Geometriye 0,3 ağırlıkla katılır, dokuya katılmaz; modelin profil uyumu (mm) bilgi panelinde gösterilir | `backend/fit.py` |
+| 45° burun iç kenarı (Depth Anything V2 Small) | Çapraz görünümde burnun yanağa bakan iç kenarı dış silüette görünmez; tek görüntüden göreli derinlik haritası bu kenarı bulur ve burun ince ayarına ek hedef olarak verilir. Model yoksa adım atlanır | `backend/depth_cue.py`, `backend/fit.py` |
+| Profil (±90°, isteğe bağlı) | Tam profilde yüz noktaları güvenilmediği için yalnız silüet kullanılır: kamera, ön kameranın başın dikey ekseni etrafında 90° döndürülmesiyle başlar, burun ucu silüetin uç noktasına taşınır ve silüete hizalanır (ICP). Hizalama tutmazsa ya da MediaPipe fotoğrafı profilden az dönük ölçerse fotoğraf atlanır. Geometriye 1,5 ağırlıkla katılır (sentetik ölçümle seçildi), dokuya katılmaz; modelin profil uyumu (mm) bilgi panelinde gösterilir | `backend/fit.py` |
 | Video (5–10 sn, isteğe bağlı) | Eksik açılar videodan tamamlanır. Ön ve çapraz yuvalar anahtar karelerden seçilir (açıya yakınlık, sonra netlik; açı iki anahtar karenin arasında kaldıysa ara kare çözülür). Profil yuvaları için CUDA varsa video NVDEC ile baştan sona çözülür, saniyede 15 karede baş açısı ölçülür; MediaPipe'ın yüzü kaybettiği dizinin ortası ya da açının doyduğu platonun ortası profil anı sayılır ve yalnız o kare 2048 px çıkarılır (GPU yoksa anahtar karelerden silüetle seçilir). Profiller, yüklenen çapraz fotoğraflarla aynı yöne bakacak şekilde yuvalanır. Geliştirme verisinde burun profil silüet hatası yalnız fotoğrafla 1,1–1,3 mm, video profilleriyle 0,6–0,75 mm (aynı kareler üzerinde ölçüldü) | `backend/video.py`, `backend/autopose.py` |
 | Yanak, çene ve baş arkası | En az iki görünümdeki ten sınırına göre yanak genişliği ve çene yüksekliği yerel olarak ayarlanır (en çok 5 mm). Hizalanmış profilde arka ten sınırı görünüyorsa baş derinliği en çok 7 mm değişir. Görünmüyorsa yüz genişliğine ölçeklenen şablon, düz kalan arkayı tamamlar. | `backend/head_contour.py` |
 | Doku | Fotoğraflar UV atlasına izdüşürülür; görünürlük (z-buffer), açı ağırlığı, segmentasyon maskesi, yüz bölgesinde saç pikseli reddi, görünümler arası renk eşitleme. İki bantlı harmanlama: renk/ışık görünümler arasında yumuşak geçer, ince ayrıntı (kaş, gözenek) en dik bakan görünümden gelir. Görülmeyen bölge saç/ten rengiyle dolar; ada kenarları normalize bulanıklık ve kenar taşırmayla dikişsiz kalır | `backend/texture.py` |
@@ -36,7 +37,7 @@ flowchart LR
 | Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
 | Arayüz | Yükleme + kontrol, süre sayacı, 6 standart görünüm, araca göre kamera, geri al/sıfırla, yan yana ve perde karşılaştırma, GLB/JSON dışa aktarma | `frontend/` |
 
-Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre sıcak sunucuda 3 fotoğrafla ~25–35 sn'dir (videodan/profilden ek açılarla ~35–50 sn).
+Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre sıcak sunucuda 3 fotoğrafla ~25–35 sn'dir (videodan/profilden ek açılarla ~50 sn). Art arda üç kişide tüm GPU belleği en çok 3,2 GB kullanıldı.
 
 ## MVP durumu
 
@@ -47,7 +48,7 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 - [x] Araca göre kamera açısı, geri alma ve sıfırlama
 - [x] Yan yana ve perde tipi öncesi/sonrası karşılaştırma
 - [x] Orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON dosyası dışa aktarma
-- [x] 1 dakikanın altında model üretimi (RTX 4060 Laptop, sıcak sunucu: ~24–27 sn; tarayıcı aynı GPU'yu kullanırken ~45 sn)
+- [x] 10 dakika sınırının çok altında model üretimi (RTX 4070 Laptop 8 GB, sıcak sunucu: 3 fotoğrafla ~25–35 sn, profil/video ile ~50 sn)
 - [x] Profil (±90°) fotoğraflarının silüet için kullanılması
 - [x] Video girdisi (bonus): videodan profil kareleri
 - [x] Ek 6 burun aracı, ölçüm çizgileri (F15), fark haritası (F16), 6 görünüm pafta (F17)
@@ -56,10 +57,10 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 
 | Araç | Aralık | Referans görünüm |
 | --- | --- | --- |
-| Burun sırtı kemeri | −4 / +2 mm | Profil |
-| Burun ucu çıkıklığı | ±4 mm | Profil |
-| Burun ucu kalkıklığı | ±15° | Profil |
-| Burun ucu genişliği | −3 / +1 mm | Ön |
+| Burun sırtı kemeri | −4 / +2 mm (belirgin kemerde alt sınır kemer yüksekliğine göre −8 mm'ye kadar genişler) | Profil |
+| Burun ucu çıkıklığı | −5 / +4 mm | Profil |
+| Burun ucu kalkıklığı | −15° / +20° | Profil |
+| Burun ucu genişliği | −3 / +2 mm | Ön |
 | Kanat tabanı genişliği | −4 / +2 mm | Alt |
 | Burun sırtı genişliği | −3 / +2 mm | Ön |
 | *Ek:* Burun kökü | ±3 mm | Profil |
@@ -67,9 +68,9 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 | *Ek:* Delikler arası köprü | ±3 mm | Profil |
 | *Ek:* Kanat açıklığı | ±2 mm | Alt |
 | *Ek:* Eğrilik düzeltme | %0–100 | Ön |
-| *Ek:* Uç üstü çukurluğu | ±2 mm | Çapraz |
+| *Ek:* Uç üstü çukurluğu | ±2 mm | Profil |
 
-FLAME metre ölçeğindedir; mm değerleri modelin kendi ölçeğinde uygulanır. Fiziksel doğruluk ölçek kalibrasyonuna (kamera odak tahmini) bağlıdır.
+Aralıklar şartnamedeki önerilen aralıkları kapsar. FLAME metre ölçeğindedir; mm değerleri modelin kendi ölçeğinde uygulanır. Fiziksel doğruluk ölçek kalibrasyonuna (kamera odak tahmini) bağlıdır.
 
 ## Klasör yapısı
 
@@ -86,6 +87,7 @@ backend/            FastAPI sunucusu ve rekonstrüksiyon akışı
   tools.py          burun aracı ağırlıkları
   sam.py            SAM 2.1 ile keskin kafa sınırı
   p3dmm.py          Pixel3DMM normal + UV tahmini (CC BY-NC)
+  depth_cue.py      Depth Anything V2 Small ile 45° burun iç kenarı
 frontend/           Vite + Three.js arayüzü
 scripts/            kurulum, test ve hata ayıklama betikleri
 assets/             FLAME (repoda); MediaPipe/SAM modelleri ve önbellek (git dışı, kurulumda iner)
@@ -160,10 +162,11 @@ Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] 
 | SAM 2.1 hiera-small (Meta) | Keskin kafa/yüz sınırı | Apache 2.0 |
 | ⚠️ Pixel3DMM (Giebenhain ve ark., kod ve ağırlıklar) | Piksel başına yüzey normali ve FLAME UV tahmini | **CC BY-NC 4.0 — ticari kullanıma kapalı** |
 | timm, PyTorch Lightning, einops | Pixel3DMM ağının çalıştırılması | Apache 2.0 / Apache 2.0 / MIT |
-| PyAV (`av`) | Video kare çözümleme ve donanım hızlandırma | BSD-3 (FFmpeg LGPL/GPL) |
+| Depth Anything V2 Small (`depth-anything/Depth-Anything-V2-Small-hf`) | 45° görünümde burun iç kenarı için göreli derinlik | Apache 2.0 (yalnız Small; Base/Large CC BY-NC) |
+| Hugging Face transformers, safetensors, huggingface-hub | Depth Anything modelinin yüklenmesi ve çalıştırılması | Apache 2.0 |
 | PyTorch | Optimizasyon | BSD-3 |
 | xatlas (python-xatlas) | UV atlası | MIT |
-| PyAV (FFmpeg) | Video çözme (NVDEC) | BSD-3; birlikte gelen FFmpeg kütüphaneleri LGPL/GPL |
+| PyAV (`av`, FFmpeg) | Video kare çözümleme (NVDEC donanım hızlandırma) | BSD-3; birlikte gelen FFmpeg kütüphaneleri LGPL/GPL |
 | OpenCV, NumPy, SciPy, trimesh, Pillow | Görüntü/geometri işlemleri | Apache 2.0 / BSD / MIT / HPND |
 | FastAPI, Uvicorn | Sunucu | MIT / BSD |
 | three.js, Vite | Arayüz | MIT |

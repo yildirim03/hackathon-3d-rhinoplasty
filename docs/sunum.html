@@ -282,7 +282,9 @@
             <tr><td>FLAME 2023 Open</td><td>CC-BY-4.0</td><td>Parametrik kafa geometrisi; ticari kısıtlı hazır albedo kullanılmadı</td></tr>
             <tr><td>MediaPipe Face Landmarker &amp; Selfie Multiclass</td><td>Apache-2.0</td><td>478 yüz noktası, baş pozu, kalite kontrolü ve segmentasyon</td></tr>
             <tr><td>SAM 2.1 hiera-small (Meta)</td><td>Apache-2.0</td><td>Burun ve kafa için alt-piksel silüet maskesi</td></tr>
-            <tr><td>PyTorch, PyAV (av), xatlas, OpenCV, SciPy</td><td>BSD-3 / MIT / Apache-2.0 / LGPL</td><td>Çok açılı optimizasyon, video çözümleme, UV atlası ve doku</td></tr>
+            <tr><td><strong>Pixel3DMM</strong> (TUM)</td><td><strong>CC BY-NC 4.0</strong></td><td><strong>Ticari olmayan</strong> lisans; yarışma/araştırma amaçlı, beyanla kullanıldı. Yüz normali + 45° burun UV ipucu; kurulumda indirilir, yoksa adım atlanır</td></tr>
+            <tr><td>Depth Anything V2 <strong>Small</strong></td><td>Apache-2.0</td><td>45° görünümde burnun iç kenarı (göreli derinlik). Base/Large CC BY-NC olduğu için yalnızca Small kullanıldı</td></tr>
+            <tr><td>PyTorch, transformers, timm, Lightning, PyAV (av), xatlas, OpenCV, SciPy</td><td>BSD-3 / Apache-2.0 / MIT / LGPL (FFmpeg)</td><td>Çok açılı optimizasyon, video çözümleme, UV atlası ve doku</td></tr>
             <tr><td>Three.js, Vite, FastAPI, trimesh, Pillow</td><td>MIT / HPND</td><td>3D sahne, arayüz, sunucu ve GLB dışa aktarma</td></tr>
           </tbody>
         </table>
@@ -308,14 +310,14 @@
         <table>
           <thead><tr><th>Soru</th><th>Kısa ve Net Cevap</th></tr></thead>
           <tbody>
-            <tr><td>1. Hangi modeli hangi adımda kullandınız?</td><td>MediaPipe (478 nokta/segmentasyon) → SAM 2.1 (keskin silüet) → FLAME 2023 Open (çok açılı + profil ICP) → tek parça UV harmanlama → Three.js burun alanları.</td></tr>
-            <tr><td>2. Neden bu model? Başka ne denediniz?</td><td>Sabit topoloji ile burun bölgeleri bir kez tanımlanır ve &lt;1 dk çalışır. VGGT erişim, ticari kısıtlı lisans ve hız riski nedeniyle ana yol yapılmadı.</td></tr>
+            <tr><td>1. Hangi modeli hangi adımda kullandınız?</td><td>MediaPipe (478 nokta/segmentasyon) → SAM 2.1 (keskin silüet) → Pixel3DMM (normal/burun UV) + Depth Anything V2 Small (45° burun iç kenarı) → FLAME 2023 Open (çok açılı + profil ICP) → tek parça UV harmanlama → Three.js burun alanları.</td></tr>
+            <tr><td>2. Neden bu model? Başka ne denediniz?</td><td>Sabit topoloji ile burun bölgeleri bir kez tanımlanır; 10 dk sınırının çok altında (~25–50 sn) çalışır. VGGT erişim, ticari kısıtlı lisans ve hız riski nedeniyle ana yol yapılmadı.</td></tr>
             <tr><td>3. Hazır modelin üzerine ne eklediniz?</td><td>Çok görüntülü poz/kontur/silüet oturtma, ±90° profil ICP, video kare seçimi, tek parça UV + 2-bantlı doku + otomatik kafa arkası saç dolgusu, ölçüm/fark haritası/pafta.</td></tr>
             <tr><td>4. Burun neden ortalama değil?</td><td>FLAME şablonu yalnızca başlangıçtır; kişinin 105 yüz noktası, SAM silüeti, profil kamerası ve burun çevresi yerel Laplace ofsetleri burnu kişiye özel şekillendirir.</td></tr>
             <tr><td>5. Kaydırıcıdaki mm doğruluğunu nasıl kontrol ettiniz?</td><td>FLAME metre ölçeğindedir; her aracın tepe ağırlığı `1.0` olacak şekilde `v * 0.001 m` doğrudan uygulanır ve F16 Fark Haritası canlı `Max Δ mm` değerini doğrular.</td></tr>
             <tr><td>6. Nerede yetersiz kaldınız?</td><td>Odak uzaklığı sabit (`0.9`) alınır; kafa arkasında tam saç geometrisi yerine otomatik saç/ense dolgusu vardır. Süre olsa kamera odak tahmini ve saç geometrisi eklerdik.</td></tr>
-            <tr><td>7. En çok süre hangi adımda harcanıyor?</td><td>Canlı `timings` (`fit` ve `texture`) her koşuda ölçülür; RTX 4070 Laptop (8 GB) GPU üzerinde sıcak sunucuda toplam ~25–35 sn sürer.</td></tr>
-            <tr><td>8. Lisanslar ve KVKK?</td><td>FLAME CC-BY-4.0, MediaPipe/SAM 2.1 Apache-2.0, Three.js/xatlas MIT; NC albedo kullanılmadı; tüm veriler yerelde işlenip "Verileri sil" ile silinir.</td></tr>
+            <tr><td>7. En çok süre hangi adımda harcanıyor?</td><td>Canlı `timings` (`fit` ve `texture`) her koşuda ölçülür; RTX 4070 Laptop (8 GB) GPU üzerinde sıcak sunucuda toplam ~25–35 sn (profil/video ile ~50 sn) sürer; tepe GPU belleği 3,2 GB.</td></tr>
+            <tr><td>8. Lisanslar ve KVKK?</td><td>FLAME CC-BY-4.0, MediaPipe/SAM 2.1/Depth Anything V2 Small Apache-2.0, Three.js/xatlas MIT; tek ticari olmayan bileşen Pixel3DMM (CC BY-NC 4.0, beyanlı); NC albedo kullanılmadı; tüm veriler yerelde işlenip "Verileri sil" ile silinir.</td></tr>
           </tbody>
         </table>
       </div>
