@@ -10,6 +10,9 @@ from .raster import rasterize
 
 VIS_EPS = 0.004  # m; görünürlük derinlik toleransı
 ZBUF_SIDE = 768
+BAND_SIGMA = 3.0   # texel; bu ölçeğin altı (gözenek, kaş, kirpik) yüksek frekans bandı sayılır
+HIGH_POWER = 8     # yüksek bant ağırlığı w**8: pratikte en dik bakan görünüm kazanır, hayalet olmaz
+HAIR_DILATE = 5    # px; yüz texellerine saç kenarı da yazılmasın
 
 
 def _visible(cam, verts, faces, px, depth):
@@ -55,22 +58,68 @@ def push_pull(img, w, min_w=1e-3):
     return col
 
 
+def gutter_alpha(wt, valid, sigma=6.0):
+    """Görülen doku ile bölge dolgusu arasındaki geçiş ağırlığı. Normalize konvolüsyon: bulanıklık
+    yalnız atlas içi texellerden hesaplanır, ada kenarındaki boş texeller tam görünen texeli soldurmaz."""
+    vf = valid.astype(np.float32)
+    den = cv2.GaussianBlur(vf, (0, 0), sigma)
+    return np.clip(cv2.GaussianBlur(wt * vf, (0, 0), sigma) / np.maximum(den, 1e-4) * 1.5, 0, 1)
+
+
+def _norm_blur(img, vf, sigma):
+    den = cv2.GaussianBlur(vf, (0, 0), sigma)[..., None]
+    return cv2.GaussianBlur(img * vf[..., None], (0, 0), sigma) / np.maximum(den, 1e-4)
+
+
 _region_cache = {}
 
 
 def _texel_regions(uv, F):
-    """Her geçerli texel için bölge: 1 = kafa üstü/arkası (saç), 0 = diğer (ten)."""
+    """Her geçerli texel için (bölge, yüz_mü). bölge: 1 = kafa üstü/arkası (saç), 0 = diğer (ten).
+    yüz_mü: alın-çene arası yüz yüzeyi; buraya fotoğraftaki saç pikselleri yazılmaz."""
     if "r" not in _region_cache:
         from .flame import load_masks
 
         m = load_masks()
-        lab = np.zeros(int(uv["vmap"].max()) + 1, np.int8)
+        n = int(uv["vmap"].max()) + 1
+        lab = np.zeros(n, np.int8)
         lab[m["scalp"]] = 1
-        _region_cache["r"] = lab[uv["vmap"][F[:, 0]]]
+        face = np.zeros(n, bool)
+        face[m["face"]] = True
+        face[m["scalp"]] = False
+        tv = uv["vmap"][F]  # üçgenin üç köşesi de yüzdeyse
+        _region_cache["r"] = (lab[tv[:, 0]], face[tv].all(1))
     return _region_cache["r"]
 
 
-def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print):
+def _multiband(cols, ws, valid):
+    """İki bantlı harmanlama (atlas uzayında). Alçak bant yumuşak ağırlıklarla karışır: görünümler arası
+    renk/ışık geçişi dikiş bırakmaz. Yüksek bant keskin ağırlıklarla neredeyse tek görünümden gelir:
+    hafif hizalama hatası kaş/kirpik gibi ayrıntıyı ikilemez."""
+    shp = valid.shape
+    low = np.zeros(shp + (3,), np.float32)
+    high = np.zeros(shp + (3,), np.float32)
+    wl = np.zeros(shp, np.float32)
+    wh = np.zeros(shp, np.float32)
+    for c, w in zip(cols, ws):
+        T = np.zeros(shp + (3,), np.float32)
+        Wi = np.zeros(shp, np.float32)
+        T[valid] = c
+        Wi[valid] = w
+        m = (Wi > 0).astype(np.float32)
+        den = cv2.GaussianBlur(m, (0, 0), BAND_SIGMA)[..., None]
+        L = cv2.GaussianBlur(T * m[..., None], (0, 0), BAND_SIGMA) / np.maximum(den, 1e-4)
+        H = (T - L) * m[..., None]
+        low += L * Wi[..., None]
+        wl += Wi
+        sh = Wi ** HIGH_POWER
+        high += H * sh[..., None]
+        wh += sh
+    out = low / np.maximum(wl, 1e-8)[..., None] + high / np.maximum(wh, 1e-20)[..., None]
+    return out[valid].astype(np.float64)
+
+
+def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_masks=None, log=print):
     A = verts[uv["vmap"]]
     af = uv["faces"]
     vn = vertex_normals(verts, faces)[uv["vmap"]]
@@ -81,6 +130,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print)
     P = (A[F] * B[..., None]).sum(1)
     N = (vn[F] * B[..., None]).sum(1)
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
+    region, face_tx = _texel_regions(uv, F)  # region: 0 ten, 1 saç bölgesi
 
     cols, ws = [], []
     for vi, (cam, img) in enumerate(zip(cams, images)):
@@ -92,6 +142,14 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print)
             xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
             yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
             vis &= m[yi, xi]
+        if hair_masks is not None:
+            hm = cv2.dilate(hair_masks[vi].astype(np.uint8), np.ones((2 * HAIR_DILATE + 1,) * 2, np.uint8))
+            xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
+            yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
+            hit = face_tx & (hm[yi, xi] > 0) & vis
+            vis &= ~hit
+            if hit.any():
+                log(f"görünüm {vi}: {hit.sum()} yüz texeline saç yazılmadı")
         d = cam.center()[None] - P
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         cos = (N * d).sum(1)
@@ -109,7 +167,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print)
             log(f"görünüm {i} renk kazancı: {np.round(g, 3).tolist()}")
 
     Wsum = np.sum(ws, 0)
-    C = np.sum([c * w[:, None] for c, w in zip(cols, ws)], 0) / np.maximum(Wsum, 1e-8)[:, None]
+    C = _multiband(cols, ws, valid)
 
     tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.float32)
     wt = np.zeros((TEX_SIZE, TEX_SIZE), np.float32)
@@ -118,7 +176,6 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print)
     out = push_pull(tex, wt)
 
     # Görülmeyen bölgeler (ense, kafa üstü): bölgeye göre tek renk -> UV parçaları arasında yama izi olmaz
-    region = _texel_regions(uv, F)  # 0 ten, 1 saç bölgesi
     seen = Wsum > 0.3
     skin = np.median(C[seen & (region == 0)], 0) if (seen & (region == 0)).sum() > 100 else np.median(C[seen], 0)
     if hair_color is not None:
@@ -128,8 +185,11 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print)
     fill = np.zeros_like(out)
     fill[valid] = np.where(region[:, None] == 1, hair, skin)
     fill = push_pull(fill, valid.astype(np.float32))
-    a = np.clip(cv2.GaussianBlur(wt, (0, 0), 6) * 1.5, 0, 1)[..., None]
-    out = a * out + (1 - a) * cv2.GaussianBlur(fill, (0, 0), 3)
+    vf = valid.astype(np.float32)
+    a = gutter_alpha(wt, valid)[..., None]
+    out = a * out + (1 - a) * _norm_blur(fill, vf, 3)
+    # Kenar taşırma: atlas dışı texeller en yakın adanın rengini alır (mipmap/bilinear sızıntısı olmaz)
+    out = push_pull(out, vf)
     coverage = float((Wsum > 1e-3).mean())
     return np.clip(out, 0, 255).astype(np.uint8), coverage
 

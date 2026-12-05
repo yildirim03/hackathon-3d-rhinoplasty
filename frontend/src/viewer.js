@@ -33,7 +33,7 @@ export class Viewer {
     this.controls.maxDistance = 1.5;
     // Doku fotoğraftaki ışığı zaten içeriyor: ön görünümde doku rengine yakın parlaklık hedeflenir,
     // hafif yönlü ışık burundaki değişikliğin gölgeyle de okunmasını sağlar.
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe8e2dc, 2.0));
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe8e2dc, 1.9));
     this.headlight = new THREE.DirectionalLight(0xffffff, 1.05);
     this.scene.add(this.headlight);
     this.mode = "after";
@@ -70,7 +70,14 @@ export class Viewer {
     const tex = src.material.map;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 8;
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0 });
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    // Ten: geniş, zayıf speküler + kenarlarda hafif kadife (sheen) -> plastik/mat kil görüntüsü yerine deri
+    const mat = new THREE.MeshPhysicalMaterial({
+      map: tex, roughness: 0.62, metalness: 0,
+      specularIntensity: 0.35,
+      sheen: 0.35, sheenRoughness: 0.8, sheenColor: new THREE.Color(0xffd9c7),
+    });
     src.material.dispose(); // dokusu yeni malzemeye geçti
     if (this.before) {
       // önceki modelin GPU kaynaklarını bırak (iki mesh aynı malzeme ve dokuyu paylaşır)

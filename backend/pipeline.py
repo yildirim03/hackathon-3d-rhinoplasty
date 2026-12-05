@@ -139,14 +139,14 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     hair_color = np.median(hair_px, 0) if len(hair_px) > 2000 else None
     tex, coverage = bake(verts, flame.faces, cams, images, uv,
                          masks=[head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)],
-                         hair_color=hair_color, log=log)
+                         hair_color=hair_color, hair_masks=[s == SEG_HAIR for s in segs], log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
     if yaws["right45"] * yaws["left45"] > 0:
         warnings.setdefault("left45", []).append(
             "Sağ ve sol çapraz fotoğraflar aynı yöne dönük görünüyor. Yerlerini kontrol edin.")
     from PIL import Image
-    Image.fromarray(tex).save(out / "texture.jpg", quality=90)
+    Image.fromarray(tex).save(out / "texture.jpg", quality=95)
 
     progress("Model hazırlanıyor", 0.85)
     t = time.time()
