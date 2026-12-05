@@ -22,7 +22,8 @@ MAX_KEYFRAMES = 40
 MAX_PACKETS = 20000     # ~5 dk @ 60 fps
 MAX_SEQ_FRAMES = 40
 MAX_WALK = 9000
-TIME_BUDGET_S = 12.0
+TIME_BUDGET_S = 12.0     # çözme + ara kare
+ANALYZE_BUDGET_S = 8.0   # yüz noktası/bölütleme için ek süre
 MIN_CANDIDATES = 6
 SUFFIXES = {".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v"}
 
@@ -126,10 +127,12 @@ def _sequential(path: str, deadline: float, n_max: int) -> list:
     return out
 
 
-def analyze_frames(frames: list) -> list:
+def analyze_frames(frames: list, deadline: float | None = None) -> list:
     """frames: [(zaman|None, rgb)]. Her kare: {'i','t','img','pose','yaw','sharp','by'}"""
     out = []
     for i, (t, img) in enumerate(frames):
+        if deadline is not None and time.perf_counter() > deadline:
+            break
         lmk, M = detect(img)
         if lmk is not None:
             x0, y0 = lmk[:, :2].min(0).astype(int)
@@ -178,13 +181,22 @@ def _refine(path: str, cands: list, missing, deadline: float) -> list:
                 for tt in (a["t"] + (b["t"] - a["t"]) * w,):
                     got = _frame_at(path, tt, deadline)
                     if got:
-                        extra += analyze_frames([got])
+                        extra += analyze_frames([got], deadline)
                 break
     return extra
 
 
+def looks_like_video(data: bytes) -> bool:
+    """Kapsayıcı imzası: MP4/MOV (ftyp), WebM/MKV (EBML), AVI (RIFF....AVI)."""
+    head = data[:16]
+    return (head[4:8] == b"ftyp" or head[:4] == bytes.fromhex("1a45dfa3")
+            or (head[:4] == b"RIFF" and head[8:11] == b"AVI"))
+
+
 def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print) -> tuple[dict, dict]:
     """Eksik yuvalar için JPEG baytları ve özet bilgi döndürür."""
+    if not looks_like_video(data):
+        raise ValueError("Video biçimi tanınmadı (MP4, MOV, WebM, MKV ya da AVI olmalı).")
     t0 = time.perf_counter()
     deadline = t0 + TIME_BUDGET_S
     ext = os.path.splitext(name)[1].lower()
@@ -195,14 +207,14 @@ def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print) -> t
         frames = _keyframes(path, deadline)
         if len(frames) < MIN_CANDIDATES and time.perf_counter() < deadline:
             frames += _sequential(path, deadline, MAX_SEQ_FRAMES - len(frames))
-        cands = analyze_frames(frames)
+        cands = analyze_frames(frames, deadline + ANALYZE_BUDGET_S)
         missing = [s for s in TARGETS if s not in have]
         chosen = pick(cands, missing)
         still = [s for s in missing if s not in chosen]
         n_extra = 0
         if still:
             try:
-                extra = _refine(path, cands, still, deadline)
+                extra = _refine(path, cands, still, deadline + ANALYZE_BUDGET_S)
             except Exception:  # noqa: BLE001
                 extra = []
             n_extra = len(extra)

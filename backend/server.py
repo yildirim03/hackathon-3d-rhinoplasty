@@ -16,7 +16,8 @@ from .landmarks import analyze
 
 JOBS: dict = {}
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
-MAX_VIDEO_BYTES = 300 * 1024 * 1024
+MAX_VIDEO_BYTES = 200 * 1024 * 1024
+MAX_ACTIVE_JOBS = 3  # GPU tek iş yürütür; kuyruk şişip bellek dolmasın
 
 
 async def _read_capped(f, limit: int) -> bytes:
@@ -70,6 +71,8 @@ async def check(kind: str, file: UploadFile = File(...)):
 
 @app.post("/api/jobs")
 async def create_job(request: Request):
+    if sum(1 for j in JOBS.values() if not j["done"] and not j["error"]) >= MAX_ACTIVE_JOBS:
+        raise HTTPException(429, "Sunucu meşgul, önceki model bitince tekrar deneyin.")
     form = await request.form()
     files = {}
     for k, v in form.items():
@@ -77,6 +80,10 @@ async def create_job(request: Request):
             files[k] = await _read_capped(v, MAX_IMAGE_BYTES)
         elif hasattr(v, "read") and k == "video":
             files[k] = await _read_capped(v, MAX_VIDEO_BYTES)
+            from .video import looks_like_video
+
+            if not looks_like_video(files[k]):
+                raise HTTPException(415, "Video biçimi tanınmadı. MP4, MOV, WebM, MKV ya da AVI yükleyin.")
             files["video_name"] = (getattr(v, "filename", None) or "video.mp4")[-40:]
     missing = [pipeline.LABELS[k] for k in pipeline.REQUIRED if k not in files]
     if missing and "video" not in files:  # video varsa eksikler videodan tamamlanır
