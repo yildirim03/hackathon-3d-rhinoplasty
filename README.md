@@ -34,7 +34,7 @@ flowchart LR
 | Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
 | Arayüz | Yükleme + kontrol, süre sayacı, 6 standart görünüm, araca göre kamera, geri al/sıfırla, yan yana ve perde karşılaştırma, GLB/JSON dışa aktarma | `frontend/` |
 
-Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre ~18–20 sn'dir (sıcak sunucu).
+Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre sıcak sunucuda 3 fotoğrafla ~25–35 sn'dir (videodan/profilden ek açılarla ~35–50 sn).
 
 ## MVP durumu
 
@@ -149,6 +149,7 @@ Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e 
 | MediaPipe Face Landmarker | 478 yüz noktası, baş pozu | Apache 2.0 |
 | MediaPipe Selfie Multiclass Segmenter | Saç/ten/arka plan maskesi | Apache 2.0 |
 | SAM 2.1 hiera-small (Meta) | Keskin kafa/yüz sınırı | Apache 2.0 |
+| PyAV (`av`) | Video kare çözümleme ve donanım hızlandırma | BSD-3 (FFmpeg LGPL/GPL) |
 | PyTorch | Optimizasyon | BSD-3 |
 | xatlas (python-xatlas) | UV atlası | MIT |
 | PyAV (FFmpeg) | Video çözme (NVDEC) | BSD-3; birlikte gelen FFmpeg kütüphaneleri LGPL/GPL |

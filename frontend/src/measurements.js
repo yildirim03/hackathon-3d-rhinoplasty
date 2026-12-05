@@ -44,7 +44,7 @@ export function buildAnchorIndices(positions, keypoints) {
     unitToMm,
     idx: {
       glabella: pick(keypoints?.glabella, new THREE.Vector3(tip.x, tip.y + 44 * mm, tip.z - 25 * mm)),
-      nasion: pick(keypoints?.nasion, new THREE.Vector3(tip.x, tip.y + 30 * mm, tip.z - 28 * mm)),
+      nasion: pick(keypoints?.nasion || keypoints?.root, new THREE.Vector3(tip.x, tip.y + 30 * mm, tip.z - 28 * mm)),
       rhinion: pick(keypoints?.rhinion, new THREE.Vector3(tip.x, tip.y + 16 * mm, tip.z - 13 * mm)),
       pronasale: tipIdx,
       columella: pick(keypoints?.columella, new THREE.Vector3(tip.x, tip.y - 9 * mm, tip.z - 12 * mm)),
@@ -109,7 +109,9 @@ export function renderMeasurements(svgEl, cardEl, viewer, anchors) {
   const p = {
     glabella: proj(afterData.pts.glabella),
     nasion: proj(afterData.pts.nasion),
+    rhinion: proj(afterData.pts.rhinion),
     pronasale: proj(afterData.pts.pronasale),
+    columella: proj(afterData.pts.columella),
     subnasale: proj(afterData.pts.subnasale),
     labialeSuperius: proj(afterData.pts.labialeSuperius),
     alarLeft: proj(afterData.pts.alarLeft),
@@ -118,12 +120,14 @@ export function renderMeasurements(svgEl, cardEl, viewer, anchors) {
 
   svgEl.setAttribute("viewBox", `0 0 ${projW} ${h}`);
   svgEl.style.width = `${projW}px`;
+  svgEl.style.left = viewer.mode === "side" ? `${projW}px` : "0px";
 
   const vid = viewer.viewId || "front";
   let lines = "";
   if (vid === "right90" || vid === "left90" || vid === "right45" || vid === "left45") {
-    lines += `<polyline points="${p.glabella[0]},${p.glabella[1]} ${p.nasion[0]},${p.nasion[1]} ${p.pronasale[0]},${p.pronasale[1]}" fill="none" stroke="#0284c7" stroke-width="2" stroke-dasharray="5 4"/>`;
-    lines += `<polyline points="${p.pronasale[0]},${p.pronasale[1]} ${p.subnasale[0]},${p.subnasale[1]} ${p.labialeSuperius[0]},${p.labialeSuperius[1]}" fill="none" stroke="#0f6e73" stroke-width="2.2"/>`;
+    lines += `<polyline points="${p.glabella[0]},${p.glabella[1]} ${p.nasion[0]},${p.nasion[1]} ${p.rhinion[0]},${p.rhinion[1]}" fill="none" stroke="#0284c7" stroke-width="2" stroke-dasharray="5 4"/>`;
+    lines += `<line x1="${p.nasion[0]}" y1="${p.nasion[1]}" x2="${p.pronasale[0]}" y2="${p.pronasale[1]}" stroke="#0284c7" stroke-width="1.8" opacity="0.7"/>`;
+    lines += `<polyline points="${p.columella[0]},${p.columella[1]} ${p.subnasale[0]},${p.subnasale[1]} ${p.labialeSuperius[0]},${p.labialeSuperius[1]}" fill="none" stroke="#0f6e73" stroke-width="2.2"/>`;
     lines += `<line x1="${p.subnasale[0]}" y1="${p.subnasale[1]}" x2="${p.pronasale[0]}" y2="${p.pronasale[1]}" stroke="#d97706" stroke-width="2" stroke-dasharray="3 3"/>`;
   } else {
     lines += `<line x1="${p.glabella[0]}" y1="${p.glabella[1] - 12}" x2="${p.labialeSuperius[0]}" y2="${p.labialeSuperius[1] + 16}" stroke="#0284c7" stroke-width="1.6" stroke-dasharray="5 5"/>`;

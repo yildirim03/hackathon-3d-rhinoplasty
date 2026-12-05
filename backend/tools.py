@@ -12,6 +12,9 @@ from scipy.spatial import cKDTree
 from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import load_masks
 
+V_GLABELLA = 3704
+V_COLUMELLA = 3573
+
 
 def smoothstep(e0, e1, x):
     t = np.clip((x - e0) / (e1 - e0), 0, 1)
@@ -39,12 +42,15 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     d_in, _ = cKDTree(P[~is_nose]).query(P)
     b = np.where(is_nose, smoothstep(0.0, 6.0, d_in), 0.0)
 
-    T, Rt, S = P[V_NOSE_TIP], P[V_NOSE_ROOT], P[V_SUBNASALE]
+    T, Rt, S, Col = P[V_NOSE_TIP], P[V_NOSE_ROOT], P[V_SUBNASALE], P[V_COLUMELLA]
     axis = T - Rt
-    L = np.linalg.norm(axis)
+    L = max(float(np.linalg.norm(axis)), 1e-6)
     t = ((P - Rt) @ axis) / (L * L)  # 0 kök, 1 uç
-    x = P[:, 0] - T[0]
-    ax = np.abs(x)
+
+    # Yerel orta hat (kökten uca doğru burun eğriliğini izler)
+    x_mid = Rt[0] + np.clip(t, 0.0, 1.0) * (T[0] - Rt[0])
+    x_loc = P[:, 0] - x_mid
+    ax_loc = np.abs(x_loc)
     dT = np.linalg.norm(P - T, axis=1)
 
     # sırt dışa normali (sagital düzlemde, eksene dik, öne doğru)
@@ -52,6 +58,8 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     nd = np.array([0.0, -a[2], a[1]])
     if nd[2] < 0:
         nd = -nd
+    nd = nd / max(float(np.linalg.norm(nd)), 1e-6)
+    h = (P - Rt) @ nd  # kök-uç çizgisine göre öne çıkıklık (mm)
 
     face = np.zeros(len(P), bool)
     face[masks["face"]] = True
@@ -61,6 +69,34 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     for side, idx in (("R", 129), ("L", 358)):
         if idx in mp_lmk3d:
             alar[side] = np.asarray(mp_lmk3d[idx]) * 1000.0
+    if "R" in alar and "L" in alar:
+        W_alar = float(np.linalg.norm(alar["L"] - alar["R"]))
+        mid_x_alar = 0.5 * float(alar["L"][0] + alar["R"][0])
+    else:
+        W_alar = 36.0
+        mid_x_alar = float(T[0])
+
+    # Yeniden kurulmuş burun sırtı kemer profilini algıla (Gauss çekirdek regresyonu)
+    mid_m = is_nose & (ax_loc < 5.0) & (t >= 0.02) & (t <= 0.94) & (h > -5.0)
+    if mid_m.any():
+        t_pts = np.concatenate([[0.0], t[mid_m], [1.0]])
+        h_pts = np.concatenate([[0.0], h[mid_m], [0.0]])
+        K = np.exp(-0.5 * ((t[:, None] - t_pts[None, :]) / 0.11) ** 2)
+        h_ridge = (K @ h_pts) / np.maximum(K.sum(axis=1), 1e-6)
+        h_pos = np.maximum(h_ridge, 0.0)
+        h_max = float(h_pos[mid_m].max())
+        h_crest = float(np.maximum(h[mid_m], 0.0).max())
+        t_hump = float(np.clip(t[mid_m][np.argmax(h_pos[mid_m])], 0.22, 0.65))
+    else:
+        h_pos = np.zeros(len(P))
+        h_max = 0.0
+        h_crest = 0.0
+        t_hump = 0.45
+
+    def norm1(w):
+        mx = float(np.max(w))
+        return w / mx if mx > 1e-6 else w
+
     tools = []
 
     def add(tid, name, unit, lo, hi, view, kind, w, level="temel", **kw):
@@ -69,36 +105,72 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
         tools.append(dict(id=tid, name=name, unit=unit, min=lo, max=hi, view=view, kind=kind, level=level,
                           idx=sel.tolist(), w=np.round(w[sel], 4).tolist(), **kw))
 
-    # 1) Burun sırtı kemeri
-    w = b * window(t, 0.45, 0.42) * gauss(x, 7.0)
-    add("kemer", "Burun sırtı kemeri", "mm", -4, 2, "profil", "translate", w, dir=nd.tolist())
+    # 1) Burun sırtı kemeri (kişinin algılanan kemer profiline ve yüksekliğine uyarlı)
+    w_def = window(t, 0.45, 0.40)
+    alpha = smoothstep(0.8, 2.2, h_max)
+    prof_t = alpha * (h_pos / max(h_max, 1e-6)) + (1.0 - alpha) * w_def
+    dorsal = smoothstep(-5.0, 0.0, h)
+    sx = np.clip(0.25 * W_alar, 8.0, 11.5)
+    w = norm1(b * prof_t * dorsal * smoothstep(0.02, 0.14, t) * smoothstep(0.96, 0.72, t) * gauss(x_loc, sx))
+    lo_kemer = -int(np.clip(np.ceil(h_crest + 1.2), 4, 8))
+    add("kemer", "Burun sırtı kemeri", "mm", lo_kemer, 2, "profil", "translate", w, dir=nd.tolist())
 
-    # 2) Uç çıkıklığı
-    w = b * gauss(dT, 8.0)
-    add("uc_cikiklik", "Burun ucu çıkıklığı", "mm", -4, 4, "profil", "translate", w, dir=[0.0, 0.0, 1.0])
+    # 2) Uç çıkıklığı (burun uzunluğuna uyarlı yarıçap)
+    r_tip = np.clip(0.28 * L, 8.5, 13.0)
+    w = norm1(b * gauss(dT, r_tip) * smoothstep(0.25, 0.75, t))
+    add("uc_cikiklik", "Burun ucu çıkıklığı", "mm", -5, 4, "profil", "translate", w, dir=[0.0, 0.0, 1.0])
 
-    # 3) Uç kalkıklığı (dönme)
-    pivot = np.array([T[0], S[1] + 4.0, S[2] - 6.0])
-    w = b * gauss(dT, 10.0) * smoothstep(0.35, 0.7, t)
-    add("uc_kalkiklik", "Burun ucu kalkıklığı", "°", -15, 15, "profil", "rotate", w,
+    # 3) Uç kalkıklığı (uç-kolumella lobül segmenti ve burun uzunluğuna uyarlı pivot)
+    seg = Col - T
+    seg_l2 = max(float(np.dot(seg, seg)), 1e-6)
+    u_lob = np.clip(((P - T) @ seg) / seg_l2, 0.0, 1.0)
+    d_lobule = np.linalg.norm(P - (T + u_lob[:, None] * seg), axis=1)
+    r_rot = np.clip(0.32 * L, 10.0, 14.5)
+    pivot = np.array([T[0], S[1] + 0.15 * L, S[2] - 0.16 * L])
+    w = norm1(b * gauss(d_lobule, r_rot) * smoothstep(0.40, 0.78, t))
+    add("uc_kalkiklik", "Burun ucu kalkıklığı", "°", -15, 20, "profil", "rotate", w,
         pivot=(pivot / 1000).tolist(), axis=[1.0, 0.0, 0.0])
 
     # 4) Uç genişliği
-    w = b * gauss(dT, 7.5) * smoothstep(0.5, 4.0, ax)
-    add("uc_genislik", "Burun ucu genişliği", "mm", -3, 1, "on", "lateral", w)
+    r_tw = np.clip(0.24 * L, 8.0, 11.5)
+    w = norm1(b * gauss(dT, r_tw) * smoothstep(0.5, 4.0, ax_loc) * smoothstep(0.55, 0.85, t))
+    add("uc_genislik", "Burun ucu genişliği", "mm", -3, 2, "on", "lateral", w, mid_x=float(T[0] / 1000.0))
 
-    # 5) Kanat tabanı genişliği (yüze birleşim bölgesi de hareket eder)
+    # 5) Kanat tabanı genişliği (yüze birleşim bölgesi ve gerçek kanat genişliğine uyarlı)
+    r_alar = np.clip(0.18 * W_alar, 5.5, 8.5)
+    x_alar = P[:, 0] - mid_x_alar
+    ax_alar = np.abs(x_alar)
     w = np.zeros(len(P))
     for side, c in alar.items():
-        sgn_c = np.sign(c[0] - T[0])
-        s = np.sign(x) == sgn_c
-        w = np.maximum(w, face * s * gauss(np.linalg.norm(P - c, axis=1), 5.5))
-    w = w * smoothstep(1.0, 5.0, ax)
-    add("kanat_tabani", "Kanat tabanı genişliği", "mm", -4, 2, "alt", "lateral", w)
+        sgn_c = np.sign(c[0] - mid_x_alar)
+        s = np.sign(x_alar) == sgn_c
+        w = np.maximum(w, face * s * gauss(np.linalg.norm(P - c, axis=1), r_alar))
+    w = norm1(w * smoothstep(2.0, 6.0, ax_alar))
+    add("kanat_tabani", "Kanat tabanı genişliği", "mm", -4, 2, "alt", "lateral", w, mid_x=float(mid_x_alar / 1000.0))
 
-    # 6) Burun sırtı genişliği
-    w = b * window(t, 0.5, 0.4) * smoothstep(0.5, 3.5, ax) * gauss(x, 9.0)
-    add("sirt_genislik", "Burun sırtı genişliği", "mm", -2, 2, "on", "lateral", w)
+    # 6) Burun sırtı genişliği (sırt kemer bölgesine ve alar genişliğe uyarlı)
+    c_sg = 0.5 * (t_hump + 0.45) if h_max > 1.2 else 0.48
+    sx_sg = np.clip(0.24 * W_alar, 8.0, 11.5)
+    w = norm1(b * window(t, c_sg, 0.42) * smoothstep(-8.0, -1.0, h) * smoothstep(0.5, 3.5, ax_loc) * gauss(x_loc, sx_sg))
+    add("sirt_genislik", "Burun sırtı genişliği", "mm", -3, 2, "on", "lateral", w,
+        mid_x=float(0.5 * (Rt[0] + T[0]) / 1000.0))
 
-    keypoints = dict(tip=(T / 1000).tolist(), root=(Rt / 1000).tolist(), subnasale=(S / 1000).tolist())
+    rhinion = np.asarray(mp_lmk3d[195]) if 195 in mp_lmk3d else (Rt + T) / 2000.0
+    keypoints = dict(
+        tip=(T / 1000).tolist(),
+        root=(Rt / 1000).tolist(),
+        nasion=(Rt / 1000).tolist(),
+        glabella=(P[V_GLABELLA] / 1000).tolist(),
+        rhinion=rhinion.tolist(),
+        columella=(Col / 1000).tolist(),
+        subnasale=(S / 1000).tolist(),
+        hump_t=round(t_hump, 3),
+        hump_mm=round(h_crest, 2),
+    )
+    if 0 in mp_lmk3d:
+        keypoints["upper_lip"] = np.asarray(mp_lmk3d[0]).tolist()
+    if "R" in alar:
+        keypoints["alar_right"] = (alar["R"] / 1000).tolist()
+    if "L" in alar:
+        keypoints["alar_left"] = (alar["L"] / 1000).tolist()
     return tools, keypoints

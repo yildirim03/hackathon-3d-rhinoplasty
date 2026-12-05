@@ -346,6 +346,18 @@ def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print) -> t
         except Exception as e:  # noqa: BLE001 - GPU yolu olmazsa anahtar kare yolu profil de seçer
             log(f"video: GPU profil seçimi başarısız ({type(e).__name__}: {e}), anahtar karelere geçiliyor")
     have = list(have) + list(gpu)
+    missing = [s for s in TARGETS if s not in have]
+    if not missing:
+        out = {}
+        for slot, img in gpu.items():
+            ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
+            if ok:
+                out[slot] = buf.tobytes()
+        info = dict(frames=len(gpu), faces=len(gpu), used=sorted(out), gpu_profiles=sorted(gpu),
+                    yaw_range=None, seconds=round(time.perf_counter() - t0, 2))
+        log(f"video: {info}")
+        return out, info
+
     deadline = time.perf_counter() + TIME_BUDGET_S
     ext = os.path.splitext(name)[1].lower()
     fd, path = tempfile.mkstemp(suffix=ext if ext in SUFFIXES else ".mp4")
@@ -356,7 +368,6 @@ def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print) -> t
         if len(frames) < MIN_CANDIDATES and time.perf_counter() < deadline:
             frames += _sequential(path, deadline, MAX_SEQ_FRAMES - len(frames))
         cands = analyze_frames(frames, deadline + ANALYZE_BUDGET_S)
-        missing = [s for s in TARGETS if s not in have]
         chosen = pick(cands, missing)
         still = [s for s in missing if s not in chosen]
         n_extra = 0

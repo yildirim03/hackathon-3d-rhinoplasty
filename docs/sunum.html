@@ -175,9 +175,9 @@
             <p>Soğuk başlangıçsız ön ısıtmalı akış ve hızlı landmark/doku izdüşümü.</p>
           </div>
           <div class="card">
-            <span class="big-num">12 Araç</span>
+            <span class="big-num">6 Temel Araç</span>
             <h3>Gerçek 3D Deformasyon</h3>
-            <p>6 temel + 6 ek burun aracı gerçek mm/derece yer değiştirmesiyle çalışır.</p>
+            <p>Kişiye uyarlanmış köşe ağırlık alanları milimetre ve derece cinsinden anlık uygulanır.</p>
           </div>
           <div class="card">
             <span class="big-num">6 Açı</span>
@@ -206,9 +206,9 @@
           <div class="card">
             <h3>Çözüm Mimarimiz</h3>
             <ul>
-              <li><strong>Katmanlı Pipeline (v0–v3):</strong> Hata durumunda tek tıkla veya otomatik güvenli geri düşme.</li>
-              <li><strong>Sabit Topoloji:</strong> Burun bölgeleri şablon üzerinde bir kez tanımlanıp her kişiye otomatik uyarlanır.</li>
-              <li><strong>Kişinin Kendi Dokusu:</strong> Ön, ±45°, ±90° ve video kareleri UV'ye kosinüs ağırlığıyla harmanlanır.</li>
+              <li><strong>Çok Aşamalı Akış:</strong> MediaPipe + SAM 2.1 silüeti + FLAME çok açılı oturtma + burun ince ayarı.</li>
+              <li><strong>Sabit Topoloji:</strong> Burun bölgeleri FLAME şablonu üzerinde tanımlanıp her kişiye otomatik uyarlanır.</li>
+              <li><strong>Kişinin Kendi Dokusu:</strong> Ön ve ±45° fotoğraflar (profiller geometriye) tek parça UV'ye 2-bantlı harmanlanır.</li>
             </ul>
           </div>
         </div>
@@ -223,19 +223,19 @@
         <h2>Uçtan Uca Teknik Mimari ve Gerçek mm Ölçeği</h2>
         <div class="grid2">
           <div class="card">
-            <h3>Arka Uç (FastAPI + Python)</h3>
+            <h3>Arka Uç (FastAPI + PyTorch)</h3>
             <ul>
-              <li><strong>F2 Kontrol:</strong> OpenCV ile bulanıklık (Laplacian), ışık ve yüz kadraj uyarısı.</li>
-              <li><strong>Ölçek Kalibrasyonu:</strong> İris çapı `11.7 mm` referans alınarak gerçek metre/mm dönüşümü.</li>
-              <li><strong>Çıktı:</strong> Standart glTF 2.0 `.glb` + `landmarks.json` + zamanlama metrikleri.</li>
+              <li><strong>Kalite &amp; Poz:</strong> MediaPipe 478 nokta, bulanıklık/ışık kontrolü, SAM 2.1 kafa sınırı ve PyAV video seçimi.</li>
+              <li><strong>Ölçek ve Geometri:</strong> FLAME metre ölçeği (`FOCAL_FACTOR = 0.9`); çok açılı şekil + Laplace silüet ince ayarı.</li>
+              <li><strong>Çıktı:</strong> Tek parça UV + 2048 px 2-bantlı doku, `.glb`, `meta.json` ve zamanlama metrikleri.</li>
             </ul>
           </div>
           <div class="card">
-            <h3>Ön Yüz (React + TypeScript + Three.js)</h3>
+            <h3>Ön Yüz (Vite + Three.js)</h3>
             <ul>
-              <li><strong>Deformasyon:</strong> Her araç için tepe değeri `1.0 mm` normalize edilmiş yumuşak RBF alanları; UV dikişinde birleştirilmiş normaller.</li>
-              <li><strong>Doğrulama:</strong> F16 Fark Haritası `Max Δ mm` değeri, kaydırıcıdaki mm değerini birebir doğrular.</li>
-              <li><strong>Kamera & Perde:</strong> F7'de 0.82 sn easing geçişi; F9'da WebGL `setScissor` piksel hizalı perde.</li>
+              <li><strong>Deformasyon:</strong> Yumuşak `smoothstep/gauss` ağırlık alanları; UV dikişinde birleştirilmiş normaller.</li>
+              <li><strong>Gerçekçi Sahne &amp; Doğrulama:</strong> ACESFilmic + stüdyo ortam ışığı, F15 ölçüm çizgileri ve F16 Fark Haritası (`Max Δ mm`).</li>
+              <li><strong>Kamera &amp; Perde:</strong> Araca göre `450 ms` yumuşak kamera geçişi ve WebGL `setScissor` piksel hizalı perde.</li>
             </ul>
           </div>
         </div>
@@ -261,7 +261,7 @@
             <h3>Adım 4–5: Düzenleme & Çıktı</h3>
             <ul>
               <li><strong>4. Düzenle:</strong> Kemer, çıkıklık, kalkıklık ve kanat tabanı kaydırıcıları (otomatik profil/alt açı geçişi + perde + ölçüm + fark haritası).</li>
-              <li><strong>5. Dışa Aktar:</strong> Orijinal &amp; düzenlenmiş `.glb`, `changes.json` ve 6 görünüm PNG/PDF pafta.</li>
+              <li><strong>5. Dışa Aktar:</strong> `model_oncesi.glb`, `model_sonrasi.glb`, `degisiklikler.json` ve 6 görünüm PNG/PDF pafta.</li>
             </ul>
           </div>
         </div>
@@ -279,15 +279,17 @@
             <tr><th>Bileşen</th><th>Lisans</th><th>Kullanım &amp; KVKK Notu</th></tr>
           </thead>
           <tbody>
-            <tr><td>FLAME 2023 Open / ICT-FaceKit</td><td>CC-BY-4.0 / MIT</td><td>Yalnız geometri; NC lisanslı hazır albedo kullanılmadı</td></tr>
-            <tr><td>MediaPipe Face Landmarker &amp; OpenCV</td><td>Apache-2.0</td><td>Yerel nokta tespiti, F2 kontrol ve UV harmanlama</td></tr>
-            <tr><td>Three.js, React, FastAPI, Pillow</td><td>MIT / HPND</td><td>3D sahne, arayüz ve GLB 2.0 paketleme</td></tr>
+            <tr><td>FLAME 2023 Open</td><td>CC-BY-4.0</td><td>Parametrik kafa geometrisi; ticari kısıtlı hazır albedo kullanılmadı</td></tr>
+            <tr><td>MediaPipe Face Landmarker &amp; Selfie Multiclass</td><td>Apache-2.0</td><td>478 yüz noktası, baş pozu, kalite kontrolü ve segmentasyon</td></tr>
+            <tr><td>SAM 2.1 hiera-small (Meta)</td><td>Apache-2.0</td><td>Burun ve kafa için alt-piksel silüet maskesi</td></tr>
+            <tr><td>PyTorch, PyAV (av), xatlas, OpenCV, SciPy</td><td>BSD-3 / MIT / Apache-2.0 / LGPL</td><td>Çok açılı optimizasyon, video çözümleme, UV atlası ve doku</td></tr>
+            <tr><td>Three.js, Vite, FastAPI, trimesh, Pillow</td><td>MIT / HPND</td><td>3D sahne, arayüz, sunucu ve GLB dışa aktarma</td></tr>
           </tbody>
         </table>
         <div class="grid2" style="margin-top:16px">
           <div class="card">
             <h3>Bilinen Sınırlar</h3>
-            <p>Saç geometrisi yoktur (ten/saç rengiyle harmanlanır); ölçek iris tahminine bağlıdır (±%5); düşük ışıkta doku netliği azalır.</p>
+            <p>Kafa arkası/saç geometrisi yerine kişinin kendi saç tonlarından 3B-dikişsiz dolgu kullanılır; fiziksel ölçek sabit odak tahminine (`0.9 × uzun kenar`) bağlıdır; düşük ışıkta doku netliği azalır.</p>
           </div>
           <div class="card">
             <h3>KVKK Önlemleri</h3>
@@ -306,14 +308,14 @@
         <table>
           <thead><tr><th>Soru</th><th>Kısa ve Net Cevap</th></tr></thead>
           <tbody>
-            <tr><td>1. Hangi modeli hangi adımda kullandınız?</td><td>MediaPipe (478 nokta/poz) → FLAME / anatomik şablon uydurma → burun ince ayarı → çok açılı UV harmanlama → Three.js RBF morph alanları.</td></tr>
-            <tr><td>2. Neden bu model? Başka ne denediniz?</td><td>Sabit topoloji ile burun bölgeleri bir kez tanımlanır ve &lt;1 dk çalışır. VGGT erişim, NC lisans ve hız riski nedeniyle ana yol yapılmadı.</td></tr>
-            <tr><td>3. Hazır modelin üzerine ne eklediniz?</td><td>Çok görüntülü poz uyumu, burun ince ayarı, UV doku harmanlama, 12 araç, canlı ölçüm çizgileri, fark haritası ve 6 görünüm pafta.</td></tr>
-            <tr><td>4. Burun neden ortalama değil?</td><td>Şablon sadece başlangıçtır; kişinin oranları ve ±45°/±90° fotoğrafları burun geometrisini ve dokuyu kişiye özel günceller.</td></tr>
-            <tr><td>5. Kaydırıcıdaki mm doğruluğunu nasıl kontrol ettiniz?</td><td>Tüm mm araçlarının yer değiştirme alanı tepe değeri `1.0 mm` olarak normalize edilir; F16 Fark Haritası canlı `Max Δ mm` değerini gösterir.</td></tr>
-            <tr><td>6. Nerede yetersiz kaldınız?</td><td>Saç/kulak detaylı geometrisi yerine doku harmanlama var; süre olsa saç geometrisi ve yoğun çoklu-görüş derinlik iyileştirmesi eklerdik.</td></tr>
-            <tr><td>7. En çok süre hangi adımda harcanıyor?</td><td>Canlı `timings` (landmarks / fit / texture) üst barda ölçülür; donanım bilgisi sunum başında beyan edilir.</td></tr>
-            <tr><td>8. Lisanslar ve KVKK?</td><td>Tüm kütüphaneler MIT/Apache-2.0/CC-BY-4.0; NC albedo kullanılmadı; veriler yerelde işlenip etkinlik sonunda siliniyor.</td></tr>
+            <tr><td>1. Hangi modeli hangi adımda kullandınız?</td><td>MediaPipe (478 nokta/segmentasyon) → SAM 2.1 (keskin silüet) → FLAME 2023 Open (çok açılı + profil ICP) → tek parça UV harmanlama → Three.js burun alanları.</td></tr>
+            <tr><td>2. Neden bu model? Başka ne denediniz?</td><td>Sabit topoloji ile burun bölgeleri bir kez tanımlanır ve &lt;1 dk çalışır. VGGT erişim, ticari kısıtlı lisans ve hız riski nedeniyle ana yol yapılmadı.</td></tr>
+            <tr><td>3. Hazır modelin üzerine ne eklediniz?</td><td>Çok görüntülü poz/kontur/silüet oturtma, ±90° profil ICP, video kare seçimi, tek parça UV + 2-bantlı doku + otomatik kafa arkası saç dolgusu, ölçüm/fark haritası/pafta.</td></tr>
+            <tr><td>4. Burun neden ortalama değil?</td><td>FLAME şablonu yalnızca başlangıçtır; kişinin 105 yüz noktası, SAM silüeti, profil kamerası ve burun çevresi yerel Laplace ofsetleri burnu kişiye özel şekillendirir.</td></tr>
+            <tr><td>5. Kaydırıcıdaki mm doğruluğunu nasıl kontrol ettiniz?</td><td>FLAME metre ölçeğindedir; her aracın tepe ağırlığı `1.0` olacak şekilde `v * 0.001 m` doğrudan uygulanır ve F16 Fark Haritası canlı `Max Δ mm` değerini doğrular.</td></tr>
+            <tr><td>6. Nerede yetersiz kaldınız?</td><td>Odak uzaklığı sabit (`0.9`) alınır; kafa arkasında tam saç geometrisi yerine otomatik saç/ense dolgusu vardır. Süre olsa kamera odak tahmini ve saç geometrisi eklerdik.</td></tr>
+            <tr><td>7. En çok süre hangi adımda harcanıyor?</td><td>Canlı `timings` (`fit` ve `texture`) her koşuda ölçülür; RTX 4070 Laptop (8 GB) GPU üzerinde sıcak sunucuda toplam ~25–35 sn sürer.</td></tr>
+            <tr><td>8. Lisanslar ve KVKK?</td><td>FLAME CC-BY-4.0, MediaPipe/SAM 2.1 Apache-2.0, Three.js/xatlas MIT; NC albedo kullanılmadı; tüm veriler yerelde işlenip "Verileri sil" ile silinir.</td></tr>
           </tbody>
         </table>
       </div>
