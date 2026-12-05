@@ -30,11 +30,12 @@ export class Viewer {
 
     // Stüdyo IBL ortam yansıması (film kalitesinde gerçekçi deri ve göz derinliği)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this._envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    const env = new RoomEnvironment();
+    this._envRT = pmrem.fromScene(env, 0.04);
+    env.dispose();
     pmrem.dispose();
     this.scene.environment = this._envRT.texture;
     this.scene.environmentIntensity = 0.55;
-
     this.camera = new THREE.PerspectiveCamera(24, 1, 0.01, 10);
     this.target = new THREE.Vector3(0, -0.005, 0.02);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -42,14 +43,12 @@ export class Viewer {
     this.controls.enableDamping = true;
     this.controls.minDistance = 0.2;
     this.controls.maxDistance = 1.5;
-
     // 3 noktalı sinematik stüdyo ışığı: dengeli ortam + sıcak Key + serin Fill + arka kenar Rim
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa6b2, 1.15));
     this.headlight = new THREE.DirectionalLight(0xfff8f0, 1.15);
     this.fillLight = new THREE.DirectionalLight(0xe8f1ff, 0.48);
     this.rimLight = new THREE.DirectionalLight(0xdbeafe, 0.85);
     this.scene.add(this.headlight, this.fillLight, this.rimLight);
-
     this.mode = "after";
     this.studioTheme = "dark";
     this.split = 0.5;
@@ -106,6 +105,7 @@ export class Viewer {
       sheenColor: new THREE.Color(0xffd9c7),
     });
     const matAfter = mat.clone();
+    this.showDiffMap = false;
     src.material.dispose(); // dokusu yeni malzemeye geçti
     if (this.before) {
       // önceki modelin GPU kaynaklarını bırak
@@ -181,9 +181,10 @@ export class Viewer {
           p[i] += w * dx; p[i + 1] += w * dy; p[i + 2] += w * dz;
         }
       } else if (t.kind === "lateral") {
+        const mx = t.mid_x !== undefined ? t.mid_x : this.midX;
         for (let j = 0; j < t.gidx.length; j++) {
           const i = t.gidx[j] * 3;
-          p[i] += Math.sign(this.base[i] - this.midX) * t.gw[j] * m * 0.5;
+          p[i] += Math.sign(this.base[i] - mx) * t.gw[j] * m * 0.5;
         }
       }
     }
@@ -382,35 +383,45 @@ export class Viewer {
     cam.lookAt(this.target);
     cam.updateMatrixWorld();
 
+    const r = this.renderer;
+    const prevPR = r.getPixelRatio();
     const prevLight = this.headlight.position.clone();
     const prevFill = this.fillLight.position.clone();
     const prevRim = this.rimLight.position.clone();
+    const prevBeforeVis = this.before.visible;
+    const prevAfterVis = this.after.visible;
+
     const cdir = cam.position.clone().sub(this.target).normalize();
     const cright = new THREE.Vector3().crossVectors(cam.up, cdir).normalize();
     this.headlight.position.copy(this.target).addScaledVector(cdir, 0.95).addScaledVector(cright, 0.28).addScaledVector(cam.up, 0.34);
     this.fillLight.position.copy(this.target).addScaledVector(cdir, 0.75).addScaledVector(cright, -0.55).addScaledVector(cam.up, 0.08);
     this.rimLight.position.copy(this.target).addScaledVector(cdir, -0.85).addScaledVector(cright, -0.32).addScaledVector(cam.up, 0.42);
 
-    const off = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
-    off.setSize(w, h, false);
-    off.outputColorSpace = THREE.SRGBColorSpace;
-    off.toneMapping = THREE.ACESFilmicToneMapping;
-    off.toneMappingExposure = 1.02;
-    off.setClearColor(this.studioTheme === "dark" ? 0x18212b : 0xf4f6f7, 1);
+    r.setScissorTest(false);
+    r.setPixelRatio(1);
+    r.setSize(w, h, false);
+    r.setViewport(0, 0, w, h);
+    r.setClearColor(this.studioTheme === "dark" ? 0x18212b : 0xf4f6f7, 1);
 
     this.before.visible = true; this.after.visible = false;
-    off.render(this.scene, cam);
-    const beforeUrl = off.domElement.toDataURL("image/png");
+    r.clear();
+    r.render(this.scene, cam);
+    const beforeUrl = r.domElement.toDataURL("image/png");
 
     this.before.visible = false; this.after.visible = true;
-    off.render(this.scene, cam);
-    const afterUrl = off.domElement.toDataURL("image/png");
+    r.clear();
+    r.render(this.scene, cam);
+    const afterUrl = r.domElement.toDataURL("image/png");
 
-    off.dispose();
+    r.setPixelRatio(prevPR);
+    r.setSize(this.w, this.h, false);
     this.headlight.position.copy(prevLight);
     this.fillLight.position.copy(prevFill);
     this.rimLight.position.copy(prevRim);
-    this.dirty = true;
+    this.before.visible = prevBeforeVis;
+    this.after.visible = prevAfterVis;
+    r.setClearColor(0x000000, 0);
+    this.render();
     return { beforeUrl, afterUrl };
   }
 

@@ -196,11 +196,23 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     progress("Ten dokusu çıkarılıyor", 0.6)
     t = time.time()
     uv = load_uv_atlas()
-    hair_px = np.concatenate([im[s == SEG_HAIR] for im, s in zip(images, segs)])
-    hair_color = np.median(hair_px, 0) if len(hair_px) > 2000 else None
+    import cv2
+
+    hair_chunks = []
+    erode_k = np.ones((5, 5), np.uint8)
+    for im, s in zip(images, segs):
+        hm = s == SEG_HAIR
+        er = cv2.erode(hm.astype(np.uint8), erode_k) > 0
+        sel = er if er.sum() >= 500 else hm
+        if sel.any():
+            hair_chunks.append(im[sel])
+    hair_px = np.concatenate(hair_chunks) if hair_chunks else np.empty((0, 3), np.uint8)
+    hair_palette = np.percentile(hair_px, [20, 42, 60], axis=0) if len(hair_px) > 1000 else None
+    hair_color = hair_palette[1] if hair_palette is not None else None
     tex, coverage = bake(verts, flame.faces, cams, images, uv,
                          masks=[head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)],
-                         hair_color=hair_color, hair_masks=[s == SEG_HAIR for s in segs], log=log)
+                         hair_color=hair_color, hair_palette=hair_palette,
+                         hair_masks=[s == SEG_HAIR for s in segs], log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
     if yaws["right45"] * yaws["left45"] > 0:

@@ -114,11 +114,14 @@ let videoFile = null;
 let uploadGen = 0; // "Yeni kişi" ile artar; eski kişinin geç gelen sonuçları atılır
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+const isImg = (f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|bmp)$/i.test(f.name);
+const isVid = (f) => f.type.startsWith("video/") || /\.(mp4|mov|webm|avi|mkv|m4v)$/i.test(f.name);
+
 async function bulkAdd(list) {
   const gen = uploadGen;
   const msg = $("#bulk-msg");
-  const imgs = [...list].filter((f) => f.type.startsWith("image/"));
-  const vids = [...list].filter((f) => f.type.startsWith("video/"));
+  const imgs = [...list].filter(isImg);
+  const vids = [...list].filter(isVid);
   if (vids.length) videoFile = vids[0];
   msg.textContent = imgs.length ? "Açılar bulunuyor…" : "";
   const results = await Promise.all(imgs.map(async (file) => {
@@ -298,16 +301,16 @@ function pushHistory() {
 $("#btn-undo").addEventListener("click", () => { if (history.length) { values = JSON.parse(history.pop()); syncTools(); } });
 $("#btn-reset").addEventListener("click", () => { pushHistory(); for (const k in values) values[k] = 0; syncTools(); });
 
+function setCompareMode(m) {
+  viewer.setMode(m);
+  document.querySelectorAll("#compare-modes button").forEach((x) => x.classList.toggle("on", x.dataset.mode === m));
+  $("#tag-before").classList.toggle("hidden", m === "after");
+  $("#tag-after").classList.toggle("hidden", m === "after");
+  $("#curtain-handle").classList.toggle("hidden", m !== "curtain");
+  placeHandle();
+}
 document.querySelectorAll("#compare-modes button").forEach((b) =>
-  b.addEventListener("click", () => {
-    const m = b.dataset.mode;
-    viewer.setMode(m);
-    document.querySelectorAll("#compare-modes button").forEach((x) => x.classList.toggle("on", x === b));
-    $("#tag-before").classList.toggle("hidden", m === "after");
-    $("#tag-after").classList.toggle("hidden", m === "after");
-    $("#curtain-handle").classList.toggle("hidden", m !== "curtain");
-    placeHandle();
-  })
+  b.addEventListener("click", () => setCompareMode(b.dataset.mode))
 );
 function placeHandle() { $("#curtain-handle").style.left = `${viewer.split * 100}%`; viewer.invalidate(); }
 (() => {
@@ -327,6 +330,15 @@ async function openEditor() {
   await viewer.load(`/api/runs/${runId}/model.glb`, meta);
   anchors = buildAnchorIndices(viewer.base, meta.keypoints);
   values = {}; history = [];
+  showDiff = false;
+  showMeasure = false;
+  $("#btn-diff").classList.remove("on");
+  $("#btn-diff").textContent = "Fark (F16)";
+  $("#diff-legend").classList.add("hidden");
+  $("#btn-measure").classList.remove("on");
+  $("#measure-svg").classList.add("hidden");
+  $("#measure-card").classList.add("hidden");
+  setCompareMode("after");
   buildTools();
   $("#upload-screen").classList.add("hidden");
   $("#editor-screen").classList.remove("hidden");
