@@ -1,6 +1,6 @@
 # K2 · Doku, girdi ve backend: durum panosu
 
-> Bu dosyayı Claude her adımdan sonra günceller. **Son güncelleme:** 5 Aralık 2026, ~16.00
+> Bu dosyayı Claude her adımdan sonra günceller. **Son güncelleme:** 5 Aralık 2026, ~16.30
 > Rol: K2 · branch `feature/backend` · makine: RTX 4060 (gizli test günü yedek sunucu)
 
 ## Şu an neredeyiz?
@@ -9,15 +9,11 @@
 
 ## Senden şimdi istenenler (sırasıyla)
 
-1. **Video çek (Bölüm 4, +5 puan).** Fotoğraflardaki aynı kişi olsun.
-   - Telefon dikey tutulsun, yüz kadrajın büyük kısmını kaplasın, alın açık, gözlük yok.
-   - Işık iyi ve eşit olsun: pencereye ya da lambaya karşı değil, yüz aydınlık.
-   - Kişi yerinde durur. Önce **sağ profile** (90°) döner, sonra yavaşça **önden geçip sol profile** kadar döner.
-   - 6–10 saniye sürsün, kamera sabit kalsın (kişi dönsün, kamera değil).
-   - Dosyayı `repo/data/` klasörüne koy (git'e girmez).
-2. **Profil fotoğrafları çek** (sağ 90° ve sol 90°). İsteğe bağlı ama burun profilini netleştirir, jüri de profili puanlıyor (A3).
-3. **İkinci bir gönüllü seti hazırla** (ön, sağ 45°, sol 45° ve video). Testte Kişi 2 ve 3 ayrı ayrı +5 puan; algoritmanın başka yüzde de çalıştığını görmemiz gerekiyor. Organizasyonun geliştirme seti varsa onu da `data/` altına koy.
-4. **K1'e sor:** FLAME indirildi mi? İlk uydurma ne zaman çalışır? Çıktıda `cameras` alanını `shared/CONTRACT.md`'deki formatta (K, R, t) verecek mi?
+1. **Dosyaları WhatsApp'tan sıkıştırmadan aktar.** Gelen video 478×850 piksele, fotoğraflar 150 KB'a düşürülmüş; bu doku kalitesini doğrudan bozar. WhatsApp'ta **"Belge" olarak** gönder, ya da USB, Drive veya AirDrop kullan. Aynı video ve fotoğrafların orijinallerini `data/` klasörüne koy.
+2. **Videoyu tekrar çek, bu sefer tam profile kadar dön.** Şu anki video −58° ile +44° arasında kalıyor; burun profili için ±90° lazım. Kişi önce sağ omzuna bakana kadar, sonra sol omzuna bakana kadar yavaşça dönsün. Arka planda başka kimse olmasın (şu anki videoda arkada bir kişi var).
+3. **Sağ ve sol profil fotoğrafı (90°)** çek. Aynı kurallar: telefon dikey, yüz kadrajı doldursun, yüz aydınlık.
+4. **İkinci gönüllünün seti:** ön, sağ çapraz, sol çapraz ve video. Ayrı bir klasöre koy (`data/kisi2/`).
+5. **K1'e sor:** FLAME indirildi mi, ilk uydurma ne zaman çalışır, çıktıda `cameras` alanı sözleşmedeki formatta (K, R, t) olacak mı?
 
 ## Bölümler
 
@@ -27,8 +23,8 @@
 | 1 | Fotoğraf analizi | ✅ bitti, main'de | MediaPipe FaceLandmarker, OpenCV | 478 nokta, yaw ile otomatik poz, uyarılar. Gerçek sette doğrulandı (ön 0°, sağ +38,8°, sol −38,8°) |
 | 2 | Doku | ✅ bitti, main'de | NumPy, OpenCV (torch'suz, Mac'te de çalışır) | UV izdüşüm, renk eşitleme, dikişsiz harman. Sentetik testte hata 0,85/255 |
 | 3 | K1 ile birleşme | ⏳ **K1'i bekliyor** | FLAME kameraları + Bölüm 2 | Gerçek kişinin dokulu kafası (hedef G2, ~20.30) |
-| 4 | Video (+5) | 🟡 kod hazır, gerçek video yok | OpenCV, MediaPipe | 8–15 kare seçimi (sentetikte 1 sn). **Gerçek video lazım (madde 1)** |
-| 5 | Benzerlik skoru, hız, yedek sunucu | 🟡 başladı | PyTorch CUDA (kuruluyor), FLAME (K1'den) | Fotoğraf ile render yan yana, % skor, toplam < 60 sn, 4060'ta yedek sunucu |
+| 4 | Video (+5) | ✅ gerçek videoda çalışıyor | OpenCV, MediaPipe | 12 kare seçildi, açı −58° ile +44° arası. **Tam profile kadar dönen video lazım (madde 2)** |
+| 5 | Benzerlik skoru, hız, yedek sunucu | 🟡 başladı | PyTorch CUDA (okul ağı kesiyor, kaldığı yerden devam eden indirme sürüyor), FLAME (K1'den) | Fotoğraf ile render yan yana, % skor, toplam < 60 sn, 4060'ta yedek sunucu |
 | 6 | Gerçek veriyle sağlamlaştırma | ⏳ sabah 08.00–10.00 | Tüm pipeline | Her gönüllüde çalışıyor |
 | 7 | Prova ve gizli test | ⏳ 10.30 prova, 12.30 test | Ekran kaydı (OBS), sayaç | 3 kişi × < 1 dk |
 
@@ -39,6 +35,7 @@
 | Model yükleme (sunucu açılışında bir kez) | 0,8 sn |
 | 3 fotoğraf analizi | 0,06–0,2 sn |
 | Video analizi (10 sn, 1080p) | ~1 sn |
+| Gerçek video (7 sn, 433 kare, 478×850) | 12 kare seçildi |
 | Doku (1024², 3 görünüm) | 1,5–1,8 sn (yük altındayken 3,5 sn) |
 
 ## Bilinen açıklar
@@ -52,6 +49,7 @@
 
 ```bash
 cd backend
+.venv/Scripts/python -m preprocessing.report ../data   # GÖRSEL RAPOR -> outputs/rapor/index.html (tarayıcıda aç)
 .venv/Scripts/python -m preprocessing.cli ../data      # fotoğrafları kontrol et (poz, uyarılar)
 .venv/Scripts/python texture/selftest.py               # doku testi (sentetik)
 .venv/Scripts/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000   # sunucu
