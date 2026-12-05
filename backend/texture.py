@@ -59,14 +59,24 @@ def _visible(cam, verts, faces, px, depth):
 
 
 def _bilinear(img, px):
+    """Piksel merkezli çift doğrusal örnekleme (cv2.remap; eski numpy sürümüyle aynı sınır kırpması)."""
     H, W = img.shape[:2]
     x = np.clip(px[:, 0] - 0.5, 0, W - 1.001).astype(np.float32)
     y = np.clip(px[:, 1] - 0.5, 0, H - 1.001).astype(np.float32)
-    x0, y0 = x.astype(np.int32), y.astype(np.int32)
-    fx, fy = (x - x0)[:, None], (y - y0)[:, None]
     im = img if img.dtype == np.float32 else img.astype(np.float32)
-    return ((im[y0, x0] * (1 - fx) + im[y0, x0 + 1] * fx) * (1 - fy)
-            + (im[y0 + 1, x0] * (1 - fx) + im[y0 + 1, x0 + 1] * fx) * fy)
+    out = []
+    for i in range(0, len(x), 1 << 20):  # remap haritası en fazla 32767 genişlik: sütun parçaları
+        xs, ys = x[i:i + (1 << 20)], y[i:i + (1 << 20)]
+        n = len(xs)
+        cols = 1024
+        rows = -(-n // cols)
+        pad = rows * cols - n
+        mx = np.pad(xs, (0, pad)).reshape(rows, cols)
+        my = np.pad(ys, (0, pad)).reshape(rows, cols)
+        r = cv2.remap(im, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        out.append(r.reshape(rows * cols, -1)[:n])
+    res = np.concatenate(out)
+    return res if im.ndim == 3 else res[:, 0]
 
 
 def push_pull(img, w, min_w=1e-3):
