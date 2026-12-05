@@ -2,9 +2,8 @@
 
 Kullanım:  .venv\\Scripts\\python scripts/download_models.py
 
-FLAME 2023 Open (flame2023_Open.pkl) kayıt gerektirdiği için otomatik indirilmez:
-https://flame.is.tue.mpg.de -> Downloads -> "FLAME 2023 Open" zip dosyasını indirip
-içindeki flame2023_Open.pkl'yi assets/flame/ altına koyun.
+FLAME 2023 Open (flame2023_Open.pkl, CC-BY-4.0) repoda assets/flame/ altında gelir; yoksa
+https://flame.is.tue.mpg.de -> Downloads -> "FLAME 2023 Open" paketinden alınır.
 """
 import io
 import sys
@@ -37,17 +36,22 @@ def main():
             print(f"var: {dest.relative_to(ROOT)}")
             continue
         print(f"indiriliyor: {url}")
-        data = urllib.request.urlopen(url, timeout=120).read()
+        data = urllib.request.urlopen(url, timeout=600).read()
         if is_zip:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 name = next(n for n in z.namelist() if n.endswith(dest.name))
                 dest.write_bytes(z.read(name))
         else:
             dest.write_bytes(data)
-    if not (FLAME / "flame2023_Open.pkl").exists():
-        print("\nEKSİK: assets/flame/flame2023_Open.pkl")
-        print("https://flame.is.tue.mpg.de adresinden 'FLAME 2023 Open' paketini indirip buraya koyun.")
+    pkl = FLAME / "flame2023_Open.pkl"
+    if not pkl.exists() or pkl.stat().st_size < 1_000_000:
+        print("\nEKSİK: assets/flame/flame2023_Open.pkl (repoda gelir: git pull yapın).")
+        print("Yoksa https://flame.is.tue.mpg.de adresinden 'FLAME 2023 Open' paketini indirip buraya koyun.")
         sys.exit(1)
+    for _, dest, _ in FILES:
+        if dest.stat().st_size < 1000:
+            print(f"\nBOZUK: {dest.relative_to(ROOT)} ({dest.stat().st_size} bayt). Silip yeniden çalıştırın.")
+            sys.exit(1)
     sys.path.insert(0, str(ROOT))
     from backend.uvmap import load_uv_atlas
 
