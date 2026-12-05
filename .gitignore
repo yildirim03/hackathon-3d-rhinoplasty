@@ -1,0 +1,25 @@
+# Kişisel veri: gönüllü fotoğrafları ve onlardan üretilen modeller repoya girmez
+foto/
+data/
+runs/
+
+# Lisanslı / indirilen model dosyaları ve önbellek (scripts/download_models.py ile alınır)
+assets/flame/
+assets/models/
+assets/cache/
+
+# Yarışma belgesi
+*.pdf
+
+# Ortamlar ve derleme çıktıları
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+frontend/dist/
+frontend/public/_synth/
+
+# Yerel araç ayarları
+.claude/
+.vscode/
+.idea/

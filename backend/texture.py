@@ -1,0 +1,146 @@
+"""Fotoğrafları UV atlasına izdüşürüp harmanlayarak ten dokusu çıkarır; GLB dışa aktarır."""
+import io
+
+import cv2
+import numpy as np
+
+from .config import TEX_SIZE
+from .flame import vertex_normals
+from .raster import rasterize
+
+VIS_EPS = 0.004  # m; görünürlük derinlik toleransı
+ZBUF_SIDE = 768
+
+
+def _visible(cam, verts, faces, px, depth):
+    s = ZBUF_SIDE / max(cam.W, cam.H)
+    H, W = round(cam.H * s), round(cam.W * s)
+    xy, z = cam.project(verts)
+    _, _, zbuf = rasterize(xy * s, z, faces, H, W)
+    # kenarlarda yanlış örtmeyi azaltmak için küçük min-olmayan pencere: en uzak değeri al
+    zbuf = np.where(np.isinf(zbuf), 1e9, zbuf)
+    zbuf = cv2.dilate(zbuf, np.ones((3, 3), np.uint8))
+    xi = np.clip((px[:, 0] * s).astype(int), 0, W - 1)
+    yi = np.clip((px[:, 1] * s).astype(int), 0, H - 1)
+    return depth <= zbuf[yi, xi] + VIS_EPS
+
+
+def _bilinear(img, px):
+    H, W = img.shape[:2]
+    x = np.clip(px[:, 0] - 0.5, 0, W - 1.001)
+    y = np.clip(px[:, 1] - 0.5, 0, H - 1.001)
+    x0, y0 = x.astype(int), y.astype(int)
+    fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+    im = img.astype(np.float32)
+    return ((im[y0, x0] * (1 - fx) + im[y0, x0 + 1] * fx) * (1 - fy)
+            + (im[y0 + 1, x0] * (1 - fx) + im[y0 + 1, x0 + 1] * fx) * fy).astype(np.float64)
+
+
+def push_pull(img, w, min_w=1e-3):
+    """Ağırlığı düşük texelleri komşulardan doldurur (piramit)."""
+    levels = [(img * w[..., None], w)]
+    while min(levels[-1][1].shape) > 1:
+        ci, cw = levels[-1]
+        h, wd = max(ci.shape[0] // 2, 1), max(ci.shape[1] // 2, 1)
+        levels.append((cv2.resize(ci, (wd, h), interpolation=cv2.INTER_AREA),
+                       cv2.resize(cw, (wd, h), interpolation=cv2.INTER_AREA)))
+    ci, cw = levels[-1]
+    col = ci / np.maximum(cw, min_w)[..., None]
+    for li in range(len(levels) - 2, -1, -1):
+        ci, cw = levels[li]
+        up = cv2.resize(col, (cw.shape[1], cw.shape[0]), interpolation=cv2.INTER_LINEAR)
+        a = np.clip(cw, 0, 1)[..., None]
+        own = ci / np.maximum(cw, min_w)[..., None]
+        col = a * own + (1 - a) * up
+    return col
+
+
+_region_cache = {}
+
+
+def _texel_regions(uv, F):
+    """Her geçerli texel için bölge: 1 = kafa üstü/arkası (saç), 0 = diğer (ten)."""
+    if "r" not in _region_cache:
+        from .flame import load_masks
+
+        m = load_masks()
+        lab = np.zeros(int(uv["vmap"].max()) + 1, np.int8)
+        lab[m["scalp"]] = 1
+        _region_cache["r"] = lab[uv["vmap"][F[:, 0]]]
+    return _region_cache["r"]
+
+
+def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, log=print):
+    A = verts[uv["vmap"]]
+    af = uv["faces"]
+    vn = vertex_normals(verts, faces)[uv["vmap"]]
+    fid = uv["tex_fid"]
+    valid = fid >= 0
+    F = af[fid[valid]]
+    B = uv["tex_bary"][valid].astype(np.float64)
+    P = (A[F] * B[..., None]).sum(1)
+    N = (vn[F] * B[..., None]).sum(1)
+    N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
+
+    cols, ws = [], []
+    for vi, (cam, img) in enumerate(zip(cams, images)):
+        px, depth = cam.project(P)
+        inside = (px[:, 0] >= 1) & (px[:, 1] >= 1) & (px[:, 0] < cam.W - 2) & (px[:, 1] < cam.H - 2)
+        vis = _visible(cam, verts, faces, px, depth) & inside
+        if masks is not None:
+            m = masks[vi]
+            xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
+            yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
+            vis &= m[yi, xi]
+        d = cam.center()[None] - P
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        cos = (N * d).sum(1)
+        w = np.clip((cos - 0.15) / 0.85, 0, 1) ** 4 * vis
+        cols.append(_bilinear(img, px))
+        ws.append(w)
+
+    # Görünümler arası renk/pozlama eşitleme (ön görünüme göre)
+    for i in range(1, len(cols)):
+        both = (ws[0] > 0.2) & (ws[i] > 0.2)
+        if both.sum() > 500:
+            g = np.median(cols[0][both], 0) / np.maximum(np.median(cols[i][both], 0), 1)
+            g = np.clip(g, 0.7, 1.4)
+            cols[i] = np.clip(cols[i] * g, 0, 255)
+            log(f"görünüm {i} renk kazancı: {np.round(g, 3).tolist()}")
+
+    Wsum = np.sum(ws, 0)
+    C = np.sum([c * w[:, None] for c, w in zip(cols, ws)], 0) / np.maximum(Wsum, 1e-8)[:, None]
+
+    tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.float32)
+    wt = np.zeros((TEX_SIZE, TEX_SIZE), np.float32)
+    tex[valid] = C
+    wt[valid] = np.clip(Wsum / 0.05, 0, 1)  # az görülen texeller yumuşakça komşulardan dolsun
+    out = push_pull(tex, wt)
+
+    # Görülmeyen bölgeler (ense, kafa üstü): bölgeye göre tek renk -> UV parçaları arasında yama izi olmaz
+    region = _texel_regions(uv, F)  # 0 ten, 1 saç bölgesi
+    seen = Wsum > 0.3
+    skin = np.median(C[seen & (region == 0)], 0) if (seen & (region == 0)).sum() > 100 else np.median(C[seen], 0)
+    if hair_color is not None:
+        hair = np.asarray(hair_color, dtype=np.float64)
+    else:
+        hair = np.median(C[seen & (region == 1)], 0) if (seen & (region == 1)).sum() > 100 else skin
+    fill = np.zeros_like(out)
+    fill[valid] = np.where(region[:, None] == 1, hair, skin)
+    fill = push_pull(fill, valid.astype(np.float32))
+    a = np.clip(cv2.GaussianBlur(wt, (0, 0), 6) * 1.5, 0, 1)[..., None]
+    out = a * out + (1 - a) * cv2.GaussianBlur(fill, (0, 0), 3)
+    coverage = float((Wsum > 1e-3).mean())
+    return np.clip(out, 0, 255).astype(np.uint8), coverage
+
+
+def export_glb(verts, uv, tex_rgb) -> bytes:
+    import trimesh
+    from PIL import Image
+
+    A = verts[uv["vmap"]]
+    mat = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.fromarray(tex_rgb),
+                                              metallicFactor=0.0, roughnessFactor=0.75)
+    vis = trimesh.visual.TextureVisuals(uv=uv["uvs"], material=mat)
+    mesh = trimesh.Trimesh(vertices=A, faces=uv["faces"], visual=vis, process=False)
+    return mesh.export(file_type="glb")

@@ -6,93 +6,140 @@ Marmara Bölgesi Yapay Zekâ Hackathonu | 5–6 Aralık 2026 | Sakarya Üniversi
 
 Üç farklı açıdan çekilmiş yüz fotoğrafından kişiye özgü, dokulu ve düzenlenebilir bir 3D kafa modeli üretmek; burun geometrisini interaktif olarak değiştirmek ve öncesi/sonrası görünümlerini karşılaştırmak.
 
-> Geliştirme aşamasındadır. Bu uygulama görsel simülasyon amaçlıdır; cerrahi sonuç garantisi vermez.
+> Bu uygulama görsel simülasyon amaçlıdır; cerrahi sonuç garantisi vermez.
 
-## Planlanan mimari
+## Mimari
 
 ```mermaid
 flowchart LR
-    A[ Vite + Three.js ] -->|Fotoğraflar| B[ FastAPI ]
-    B --> C[ OpenCV + MediaPipe ]
-    C --> D[ FLAME fitting ]
-    D --> E[ Burun ince ayarı ]
-    E --> F[ UV doku ve GLB export ]
-    F -->|GLB + metadata| A
+    A[Vite + Three.js] -->|3 fotoğraf| B[FastAPI]
+    B --> C[MediaPipe yüz noktaları + segmentasyon]
+    C --> D[Çok açılı FLAME oturtma]
+    D --> E[Silüetle burun ince ayarı]
+    E --> F[UV doku + GLB]
+    F -->|GLB + araç ağırlıkları| A
 ```
 
-| Katman | Planlanan teknoloji |
-| --- | --- |
-| Frontend | Vite, Three.js |
-| Backend | FastAPI, Python |
-| Görüntü işleme | OpenCV, MediaPipe |
-| Rekonstrüksiyon | PyTorch, CUDA, FLAME 2023 Open |
-| Model aktarımı | GLB, JSON |
+| Adım | Ne yapılıyor | Kod |
+| --- | --- | --- |
+| Kalite kontrolü | Yüz var mı, bulanıklık, ışık, yüz büyüklüğü, baş açısı (yaw); teknik olmayan uyarılar | `backend/landmarks.py` |
+| Segmentasyon | MediaPipe selfie multiclass: saç / ten / kıyafet / arka plan | `backend/landmarks.py` |
+| Çok açılı oturtma | FLAME şekil, ifade, çene ve görünüm başına kamera; 105 yüz noktası + kayan yanak/çene konturu | `backend/fit.py` |
+| Burun ince ayarı | Model silüeti ile fotoğraftaki ten/arka plan sınırı eşleştirilir (ICP); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
+| Doku | Fotoğraflar UV atlasına izdüşürülür; görünürlük (z-buffer), açı ağırlığı, segmentasyon maskesi, görünümler arası renk eşitleme; görülmeyen bölge saç/ten rengiyle dolar | `backend/texture.py` |
+| UV atlası | FLAME paketinde UV olmadığı için xatlas ile üretilir (yüz bölgesine daha yüksek çözünürlük) | `backend/uvmap.py` |
+| Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
+| Arayüz | Yükleme + kontrol, süre sayacı, 6 standart görünüm, araca göre kamera, geri al/sıfırla, yan yana ve perde karşılaştırma, GLB/JSON dışa aktarma | `frontend/` |
 
-Model üretimi RTX 4070 bulunan ekip bilgisayarında, interaktif burun düzenleme ise tarayıcıda gerçekleştirilecek şekilde planlanmaktadır. Model ve bağımlılık seçimleri fizibilite testlerinden sonra kesinleşecektir.
+Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre ~17 sn'dir (sıcak sunucu).
 
-## MVP hedefleri
+## MVP durumu
 
-- [ ] Ön, sağ çapraz ve sol çapraz fotoğraf yükleme ve kalite kontrolü
-- [ ] Kişiye özgü 3D kafa ve fotoğraf tabanlı doku
-- [ ] Döndürme, yakınlaştırma ve altı standart kamera açısı
-- [ ] Altı temel burun düzenleme aracı
-- [ ] Araca göre kamera açısı, geri alma ve sıfırlama
-- [ ] Yan yana ve perde tipi öncesi/sonrası karşılaştırma
-- [ ] Orijinal dokulu GLB ve değişiklik JSON dosyası dışa aktarma
-- [ ] Gizli test verisinde 10 dakikanın altında model üretimi (hedef: 1 dakikanın altında)
+- [x] Ön, sağ çapraz ve sol çapraz fotoğraf yükleme ve kalite kontrolü
+- [x] Kişiye özgü 3D kafa ve fotoğraf tabanlı doku
+- [x] Döndürme, yakınlaştırma ve altı standart kamera açısı
+- [x] Altı temel burun düzenleme aracı
+- [x] Araca göre kamera açısı, geri alma ve sıfırlama
+- [x] Yan yana ve perde tipi öncesi/sonrası karşılaştırma
+- [x] Orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON dosyası dışa aktarma
+- [x] 1 dakikanın altında model üretimi (ölçülen: ~17 sn)
+- [ ] Profil (±90°) fotoğraflarının silüet için kullanılması
+- [ ] Video girdisi (bonus)
+- [ ] Ek 6 burun aracı, ölçüm çizgileri, fark haritası, pafta (bonus)
 
 ### Burun araçları
 
-| Araç | Önerilen aralık |
-| --- | --- |
-| Burun sırtı kemeri | −4 / +2 mm |
-| Burun ucu çıkıklığı | ±4 mm |
-| Burun ucu kalkıklığı | ±15° |
-| Burun ucu genişliği | −3 / +1 mm |
-| Kanat tabanı genişliği | −4 / +2 mm |
-| Burun sırtı genişliği | ±2 mm |
+| Araç | Aralık | Referans görünüm |
+| --- | --- | --- |
+| Burun sırtı kemeri | −4 / +2 mm | Profil |
+| Burun ucu çıkıklığı | ±4 mm | Profil |
+| Burun ucu kalkıklığı | ±15° | Profil |
+| Burun ucu genişliği | −3 / +1 mm | Ön |
+| Kanat tabanı genişliği | −4 / +2 mm | Alt |
+| Burun sırtı genişliği | ±2 mm | Ön |
 
-Fiziksel ölçülerin doğruluğu ölçek kalibrasyonuna bağlıdır.
+FLAME metre ölçeğindedir; mm değerleri modelin kendi ölçeğinde uygulanır. Fiziksel doğruluk ölçek kalibrasyonuna (kamera odak tahmini) bağlıdır.
 
-## Planlanan klasör yapısı
+## Klasör yapısı
 
 ```text
-frontend/
-  src/
-    viewer/
-    deformation/
-    components/
-    api/
-backend/
-  preprocessing/
-  reconstruction/
-  texture/
-  export/
-shared/
-docs/
-README.md
+backend/            FastAPI sunucusu ve rekonstrüksiyon akışı
+  server.py         API: /api/check, /api/jobs, /api/runs/{id}/...
+  pipeline.py       uçtan uca akış
+  landmarks.py      fotoğraf yükleme, MediaPipe, kalite kontrolü, segmentasyon
+  flame.py          FLAME katmanı (PyTorch)
+  fit.py            çok açılı oturtma + silüet aşaması
+  texture.py        doku pişirme ve GLB dışa aktarma
+  uvmap.py          UV atlası
+  raster.py         numpy rasterleştirici
+  tools.py          burun aracı ağırlıkları
+frontend/           Vite + Three.js arayüzü
+scripts/            kurulum, test ve hata ayıklama betikleri
+assets/             (git dışı) FLAME, MediaPipe modelleri, önbellek
 ```
+
+## Kurulum
+
+Gereken: Python 3.12, Node.js 20+, NVIDIA GPU + güncel sürücü (CPU'da da çalışır, daha yavaş).
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe torch torchvision --index-url https://download.pytorch.org/whl/cu124
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt xatlas
+```
+
+FLAME 2023 Open kayıt gerektirir: https://flame.is.tue.mpg.de → Downloads → "FLAME 2023 Open" paketindeki `flame2023_Open.pkl` dosyasını `assets/flame/` altına koyun. Ardından diğer modeller:
+
+```powershell
+.venv\Scripts\python scripts\download_models.py
+```
+
+Çalıştırma (iki terminal):
+
+```powershell
+.venv\Scripts\python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000
+```
+
+```powershell
+cd frontend; npm install; npm run dev
+```
+
+Tarayıcıda http://localhost:5173 açılır. Tek sunucu için `npm run build` yapılırsa FastAPI `frontend/dist` klasörünü de sunar (http://localhost:8000).
+
+Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] [--debug]` (klasörde `front.jpg`, `right45.jpg`, `left45.jpg`). `--debug` silüet bindirmelerini `runs/<id>/` altına yazar.
 
 ## Ekip ve Git çalışma akışı
 
 | Branch | Sorumluluk |
 | --- | --- |
 | main | Entegre, çalışan sürüm |
+| feature/mvp-pipeline | İlk uçtan uca çalışan sürüm (arka uç + arayüz) |
 | feature/frontend | Arayüz ve 3D görüntüleme |
 | feature/reconstruction | Yapay zekâ ve 3D geometri |
 | feature/deformation | Burun deformasyon araçları |
 | feature/backend | API, fotoğraf analizi, doku ve GLB |
 
-Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e birleştirilir. Branch'ler ve klasörler henüz oluşturulmamıştır.
+Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e birleştirilir.
 
-## Kurulum
+## Veri güvenliği
 
-Kurulum komutları, bağımlılık sürümleri ve çalıştırma talimatları ilk çalışan prototip tamamlandığında eklenecektir.
-
-## Veri güvenliği ve lisans
-
-- Gönüllü fotoğrafları, videoları ve bunlardan üretilen yüz modelleri repoya eklenmez veya internete yüklenmez.
-- Kişisel veriler yerel olarak işlenir ve etkinlik sonunda silinir.
+- Gönüllü fotoğrafları, videoları ve bunlardan üretilen yüz modelleri repoya eklenmez veya internete yüklenmez (`foto/`, `data/`, `runs/` git dışındadır).
+- Tüm işlem yerel makinede yapılır; bulut servisi kullanılmaz.
+- Arayüzdeki "Verileri sil" düğmesi o kişiye ait modeli ve dokuyu sunucudan siler.
 - Ücretli, kapalı 3D rekonstrüksiyon API'leri kullanılmaz.
-- Kullanılan üçüncü taraf modellerin ve kütüphanelerin lisansları, seçilen sürümler doğrulandıktan sonra burada listelenecektir.
-- Yarışmanın kullanım hakkı koşulları ve üçüncü taraf lisansları geçerlidir.
+
+## Kullanılan modeller ve lisanslar
+
+| Bileşen | Kullanım | Lisans |
+| --- | --- | --- |
+| FLAME 2023 Open | Parametrik kafa modeli | CC-BY-4.0 (ticari kullanım serbest) |
+| FLAME vertex masks, MediaPipe landmark embedding | Bölge maskeleri, yüz noktası eşlemesi | MPI FLAME sitesi (herkese açık indirme) |
+| MediaPipe Face Landmarker | 478 yüz noktası, baş pozu | Apache 2.0 |
+| MediaPipe Selfie Multiclass Segmenter | Saç/ten/arka plan maskesi | Apache 2.0 |
+| PyTorch | Optimizasyon | BSD-3 |
+| xatlas (python-xatlas) | UV atlası | MIT |
+| OpenCV, NumPy, SciPy, trimesh, Pillow | Görüntü/geometri işlemleri | Apache 2.0 / BSD / MIT / HPND |
+| FastAPI, Uvicorn | Sunucu | MIT / BSD |
+| three.js, Vite | Arayüz | MIT |
+
+FLAME'in doku uzayı (texture space) ticari kullanıma kapalı olduğu için **kullanılmamaktadır**; doku tamamen kişinin kendi fotoğraflarından gelir. Yarışmanın kullanım hakkı koşulları ve üçüncü taraf lisansları geçerlidir.

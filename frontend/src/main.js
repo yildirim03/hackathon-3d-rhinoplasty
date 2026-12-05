@@ -1,0 +1,270 @@
+import "./style.css";
+import { Viewer, VIEWS, TOOL_VIEW } from "./viewer.js";
+
+const $ = (s) => document.querySelector(s);
+const fmt = (n, d = 1) => n.toLocaleString("tr-TR", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+// ---------- Yükleme ekranı ----------
+const SLOTS = [
+  { id: "front", title: "Ön", hint: "Yüz kameraya dönük, nötr ifade", req: true, yaw: 0 },
+  { id: "right45", title: "Sağ çapraz", hint: "Baş sağa yaklaşık 45° dönük", req: true, yaw: 45 },
+  { id: "left45", title: "Sol çapraz", hint: "Baş sola yaklaşık 45° dönük", req: true, yaw: -45 },
+  { id: "right90", title: "Sağ profil", hint: "Baş sağa 90° dönük", req: false, yaw: 90 },
+  { id: "left90", title: "Sol profil", hint: "Baş sola 90° dönük", req: false, yaw: -90 },
+];
+const files = {};
+
+function poseSvg(yaw) {
+  // basit kafa çizimi; burun yönü açıyı gösterir
+  const nx = 50 + Math.sin((yaw * Math.PI) / 180) * 26;
+  const ex = Math.sin((yaw * Math.PI) / 180) * 12;
+  return `<svg viewBox="0 0 100 100"><ellipse cx="50" cy="52" rx="28" ry="36" fill="none" stroke="#0f6e73" stroke-width="3"/>
+    <circle cx="${40 + ex}" cy="44" r="2.5" fill="#0f6e73"/><circle cx="${60 + ex}" cy="44" r="2.5" fill="#0f6e73" opacity="${Math.abs(yaw) > 60 ? 0 : 1}"/>
+    <path d="M${50 + ex} 50 L${nx} 64 L${50 + ex} 66" fill="none" stroke="#0f6e73" stroke-width="3" stroke-linejoin="round"/></svg>`;
+}
+
+function buildSlots() {
+  for (const s of SLOTS) {
+    const el = document.createElement("label");
+    el.className = "slot";
+    el.innerHTML = `<div class="slot-head"><span class="slot-title">${s.title}</span>
+      <span class="slot-badge ${s.req ? "" : "opt"}">${s.req ? "Zorunlu" : "İsteğe bağlı"}</span></div>
+      <div class="slot-body">${poseSvg(s.yaw)}</div>
+      <div class="slot-hint">${s.hint}. Tıklayın ya da sürükleyin.</div>
+      <div class="slot-msg"></div>
+      <input type="file" accept="image/*" hidden>`;
+    const input = el.querySelector("input");
+    input.addEventListener("change", () => input.files[0] && setFile(s, el, input.files[0]));
+    el.addEventListener("dragover", (e) => e.preventDefault());
+    el.addEventListener("drop", (e) => { e.preventDefault(); e.dataTransfer.files[0] && setFile(s, el, e.dataTransfer.files[0]); });
+    (s.req ? $("#required-slots") : $("#optional-slots")).appendChild(el);
+  }
+}
+
+async function setFile(slot, el, file) {
+  files[slot.id] = file;
+  el.classList.add("filled");
+  el.classList.remove("ok", "bad");
+  el.querySelector(".slot-body").innerHTML = `<img src="${URL.createObjectURL(file)}" alt="${slot.title}">`;
+  const msg = el.querySelector(".slot-msg");
+  msg.className = "slot-msg";
+  msg.textContent = "Kontrol ediliyor…";
+  updateBuildButton();
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await (await fetch(`/api/check?kind=${slot.id}`, { method: "POST", body: fd })).json();
+    if (files[slot.id] !== file) return;
+    if (r.warnings.length) {
+      el.classList.add("bad");
+      msg.className = "slot-msg warn";
+      msg.innerHTML = r.warnings.join("<br>");
+    } else {
+      el.classList.add("ok");
+      msg.className = "slot-msg okmsg";
+      msg.textContent = "✓ Uygun";
+    }
+  } catch {
+    msg.textContent = "Kontrol yapılamadı (sunucu kapalı olabilir).";
+  }
+}
+
+function updateBuildButton() {
+  $("#btn-build").disabled = !SLOTS.filter((s) => s.req).every((s) => files[s.id]);
+}
+
+// ---------- Zamanlayıcı (yüklemeden düzenlenebilir modele) ----------
+let tStart = 0, timerId = 0;
+function startTimer() {
+  tStart = performance.now();
+  $("#timer").classList.remove("hidden");
+  clearInterval(timerId);
+  timerId = setInterval(() => ($("#timer").textContent = `⏱ ${fmt((performance.now() - tStart) / 1000)} sn`), 100);
+}
+function stopTimer() {
+  clearInterval(timerId);
+  const s = (performance.now() - tStart) / 1000;
+  $("#timer").textContent = `Yüklemeden modele: ${fmt(s)} sn`;
+  return s;
+}
+
+// ---------- Model üretimi ----------
+let runId = null, meta = null, totalSec = 0;
+$("#btn-build").addEventListener("click", async () => {
+  $("#btn-build").disabled = true;
+  $("#build-error").classList.add("hidden");
+  $("#progress").classList.remove("hidden");
+  startTimer();
+  try {
+    const fd = new FormData();
+    for (const [k, f] of Object.entries(files)) fd.append(k, f);
+    const res = await fetch("/api/jobs", { method: "POST", body: fd });
+    if (!res.ok) throw new Error((await res.json()).detail || "Gönderim başarısız");
+    const { id } = await res.json();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 300));
+      const j = await (await fetch(`/api/jobs/${id}`)).json();
+      $("#progress-fill").style.width = `${Math.round(j.frac * 100)}%`;
+      $("#progress-stage").textContent = j.stage;
+      $("#progress-time").textContent = `${fmt(j.elapsed)} sn`;
+      if (j.error) throw new Error(j.error);
+      if (j.done) break;
+    }
+    runId = id;
+    meta = await (await fetch(`/api/runs/${id}/meta.json`)).json();
+    await openEditor();
+    totalSec = stopTimer();
+    renderInfo();
+  } catch (e) {
+    stopTimer();
+    $("#build-error").textContent = e.message;
+    $("#build-error").classList.remove("hidden");
+    updateBuildButton();
+  }
+});
+
+// ---------- Düzenleme ekranı ----------
+const viewer = new Viewer($("#c"));
+window.__viewer = viewer; // hata ayıklama
+let values = {}, history = [];
+
+function buildViewButtons() {
+  const box = $("#views");
+  for (const v of VIEWS) {
+    const b = document.createElement("button");
+    b.textContent = v.label;
+    b.dataset.view = v.id;
+    b.addEventListener("click", () => goView(v.id));
+    box.appendChild(b);
+  }
+}
+function goView(id) {
+  viewer.setView(id);
+  document.querySelectorAll("#views button").forEach((b) => b.classList.toggle("on", b.dataset.view === id));
+}
+
+function buildTools() {
+  const box = $("#tools");
+  box.innerHTML = "";
+  for (const t of meta.tools) {
+    values[t.id] = 0;
+    const step = t.unit === "°" ? 0.5 : 0.1;
+    const el = document.createElement("div");
+    el.className = "tool";
+    el.innerHTML = `<div class="tool-head"><span>${t.name}</span><span class="tool-val"></span></div>
+      <input type="range" min="${t.min}" max="${t.max}" step="${step}" value="0">
+      <div class="tool-range"><span>${t.min} ${t.unit}</span><span>${t.max > 0 ? "+" : ""}${t.max} ${t.unit}</span></div>`;
+    const input = el.querySelector("input");
+    const val = el.querySelector(".tool-val");
+    const show = () => (val.textContent = `${values[t.id] > 0 ? "+" : ""}${fmt(values[t.id])} ${t.unit}`);
+    show();
+    const focus = () => {
+      document.querySelectorAll(".tool").forEach((x) => x.classList.toggle("active", x === el));
+      const vid = TOOL_VIEW[t.view] || "front";
+      if (viewer.viewId !== vid) goView(vid);
+    };
+    input.addEventListener("pointerdown", () => { pushHistory(); focus(); });
+    input.addEventListener("keydown", () => { pushHistory(); focus(); });
+    input.addEventListener("input", () => { values[t.id] = parseFloat(input.value); show(); viewer.apply(values); });
+    el._sync = () => { input.value = values[t.id]; show(); };
+    box.appendChild(el);
+  }
+}
+function syncTools() { document.querySelectorAll(".tool").forEach((el) => el._sync()); viewer.apply(values); }
+function pushHistory() {
+  const snap = JSON.stringify(values);
+  if (history[history.length - 1] !== snap) history.push(snap);
+  if (history.length > 100) history.shift();
+}
+$("#btn-undo").addEventListener("click", () => { if (history.length) { values = JSON.parse(history.pop()); syncTools(); } });
+$("#btn-reset").addEventListener("click", () => { pushHistory(); for (const k in values) values[k] = 0; syncTools(); });
+
+document.querySelectorAll("#compare-modes button").forEach((b) =>
+  b.addEventListener("click", () => {
+    const m = b.dataset.mode;
+    viewer.setMode(m);
+    document.querySelectorAll("#compare-modes button").forEach((x) => x.classList.toggle("on", x === b));
+    $("#tag-before").classList.toggle("hidden", m === "after");
+    $("#tag-after").classList.toggle("hidden", false);
+    $("#curtain-handle").classList.toggle("hidden", m !== "curtain");
+    placeHandle();
+  })
+);
+function placeHandle() { $("#curtain-handle").style.left = `${viewer.split * 100}%`; viewer.invalidate(); }
+(() => {
+  const h = $("#curtain-handle");
+  let drag = false;
+  h.addEventListener("pointerdown", (e) => { drag = true; h.setPointerCapture(e.pointerId); e.stopPropagation(); });
+  h.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const r = $("#canvas-wrap").getBoundingClientRect();
+    viewer.split = Math.min(0.95, Math.max(0.05, (e.clientX - r.left) / r.width));
+    placeHandle();
+  });
+  h.addEventListener("pointerup", () => (drag = false));
+})();
+
+async function openEditor() {
+  await viewer.load(`/api/runs/${runId}/model.glb`, meta);
+  values = {}; history = [];
+  buildTools();
+  $("#upload-screen").classList.add("hidden");
+  $("#editor-screen").classList.remove("hidden");
+  viewer.resize();
+  goView("front");
+  $("#dl-glb").href = `/api/runs/${runId}/model.glb`;
+}
+
+function renderInfo() {
+  const t = meta.timings;
+  const warns = Object.values(meta.warnings || {}).flat();
+  $("#info").innerHTML = `Yüklemeden modele: <b>${fmt(totalSec)} sn</b> (sunucu ${fmt(t.total)} sn)<br>
+    Kullanılan fotoğraf: ${meta.views.length} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
+    ${warns.map((w) => `<span class="warn">⚠ ${w}</span>`).join("<br>")}`;
+}
+
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+$("#dl-json").addEventListener("click", () => {
+  const changes = meta.tools
+    .filter((t) => values[t.id])
+    .map((t) => ({ arac: t.id, ad: t.name, deger: values[t.id], birim: t.unit }));
+  download(new Blob([JSON.stringify({ model: runId, tarih: new Date().toISOString(), degisiklikler: changes }, null, 2)],
+    { type: "application/json" }), "degisiklikler.json");
+});
+$("#dl-edited").addEventListener("click", async () => {
+  download(new Blob([await viewer.exportEdited()], { type: "model/gltf-binary" }), "model_sonrasi.glb");
+});
+$("#btn-new").addEventListener("click", () => {
+  $("#editor-screen").classList.add("hidden");
+  $("#upload-screen").classList.remove("hidden");
+  $("#progress").classList.add("hidden");
+  $("#timer").classList.add("hidden");
+  updateBuildButton();
+});
+$("#btn-delete").addEventListener("click", async () => {
+  if (!confirm("Bu kişinin fotoğraflardan üretilen modeli ve dokusu sunucudan silinsin mi?")) return;
+  await fetch(`/api/runs/${runId}`, { method: "DELETE" });
+  for (const k in files) delete files[k];
+  location.reload();
+});
+
+buildSlots();
+buildViewButtons();
+
+// ?run=<id> ile var olan bir modeli doğrudan aç (geliştirme ve demo için)
+const qRun = new URLSearchParams(location.search).get("run");
+if (qRun) {
+  runId = qRun;
+  fetch(`/api/runs/${qRun}/meta.json`).then((r) => r.json()).then(async (m) => {
+    meta = m;
+    totalSec = m.timings.total;
+    await openEditor();
+    renderInfo();
+  });
+}
