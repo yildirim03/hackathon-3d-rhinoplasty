@@ -1,0 +1,25 @@
+{
+  "_doc": "Tek kaynak: 12 burun aracı. Frontend slider'ları ve changes.json anahtarları buradan üretilir. mm = aracın en çok oynattığı vertex'in yer değiştirmesi (Pro Sicht örnek uygulamasıyla aynı tanım). view = araç seçilince kameranın döneceği referans görünüm.",
+  "tools": [
+    { "key": "dorsal_hump_mm",    "label": "Burun sırtı kemeri",     "unit": "mm",  "min": -4, "max": 2,   "step": 0.1, "view": "right90", "level": "core",  "region": "dorsum" },
+    { "key": "tip_projection_mm", "label": "Burun ucu çıkıklığı",    "unit": "mm",  "min": -4, "max": 4,   "step": 0.1, "view": "right90", "level": "core",  "region": "tip" },
+    { "key": "tip_rotation_deg",  "label": "Burun ucu kalkıklığı",   "unit": "deg", "min": -15, "max": 15, "step": 0.5, "view": "right90", "level": "core",  "region": "tip" },
+    { "key": "tip_width_mm",      "label": "Burun ucu genişliği",    "unit": "mm",  "min": -3, "max": 1,   "step": 0.1, "view": "bottom",  "level": "core",  "region": "tip" },
+    { "key": "alar_base_mm",      "label": "Kanat tabanı genişliği", "unit": "mm",  "min": -4, "max": 2,   "step": 0.1, "view": "bottom",  "level": "core",  "region": "alar" },
+    { "key": "dorsum_width_mm",   "label": "Burun sırtı genişliği",  "unit": "mm",  "min": -2, "max": 2,   "step": 0.1, "view": "front",   "level": "core",  "region": "dorsum" },
+    { "key": "radix_mm",          "label": "Burun kökü",             "unit": "mm",  "min": -3, "max": 3,   "step": 0.1, "view": "right90", "level": "extra", "region": "radix" },
+    { "key": "length_mm",         "label": "Burun uzunluğu",         "unit": "mm",  "min": -5, "max": 5,   "step": 0.1, "view": "right90", "level": "extra", "region": "dorsum" },
+    { "key": "columella_mm",      "label": "Delikler arası köprü",   "unit": "mm",  "min": -3, "max": 3,   "step": 0.1, "view": "bottom",  "level": "extra", "region": "columella" },
+    { "key": "alar_flare_mm",     "label": "Kanat açıklığı",         "unit": "mm",  "min": -2, "max": 2,   "step": 0.1, "view": "bottom",  "level": "extra", "region": "alar" },
+    { "key": "deviation_pct",     "label": "Eğrilik düzeltme",       "unit": "%",   "min": 0,  "max": 100, "step": 1,   "view": "front",   "level": "extra", "region": "dorsum" },
+    { "key": "supratip_mm",       "label": "Uç üstü çukurluğu",      "unit": "mm",  "min": -2, "max": 2,   "step": 0.1, "view": "right45", "level": "extra", "region": "supratip" }
+  ],
+  "views": {
+    "front":   { "label": "Ön",         "yaw": 0,   "pitch": 0 },
+    "right45": { "label": "Sağ çapraz", "yaw": 45,  "pitch": 0 },
+    "right90": { "label": "Sağ profil", "yaw": 90,  "pitch": 0 },
+    "left45":  { "label": "Sol çapraz", "yaw": -45, "pitch": 0 },
+    "left90":  { "label": "Sol profil", "yaw": -90, "pitch": 0 },
+    "bottom":  { "label": "Alt",        "yaw": 0,   "pitch": -60 }
+  }
+}

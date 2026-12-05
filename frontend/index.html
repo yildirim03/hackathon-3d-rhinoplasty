@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>3D Burun Simülasyonu</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header class="top">
+    <h1>3D Burun Simülasyonu</h1>
+    <form id="upload" class="upload">
+      <label class="drop">
+        <input id="files" type="file" accept="image/*,video/*" multiple />
+        <span id="dropText">Fotoğrafları ve videoyu seç ya da buraya bırak (en az 3 fotoğraf)</span>
+      </label>
+      <select id="person" aria-label="Kişi">
+        <option value="p1">Kişi 1</option><option value="p2">Kişi 2</option><option value="p3">Kişi 3</option>
+      </select>
+      <button id="go" type="submit">Modeli oluştur</button>
+      <span id="timer" class="timer">00:00.0</span>
+    </form>
+  </header>
+
+  <main class="app">
+    <aside class="tools">
+      <div class="tools-head">
+        <h2>Burun araçları</h2>
+        <div class="row"><button id="undo" type="button">Geri al</button><button id="reset" type="button">Sıfırla</button></div>
+      </div>
+      <div id="sliders"></div>
+    </aside>
+
+    <section class="stage">
+      <div id="viewer" class="viewer"></div>
+      <p id="status" class="status">Henüz fotoğraf yüklenmedi. Yer tutucu kafa gösteriliyor.</p>
+      <nav id="views" class="views" aria-label="Standart görünümler"></nav>
+    </section>
+
+    <aside class="info">
+      <h2>Model</h2>
+      <dl id="meta"></dl>
+      <h2>Uyarılar</h2>
+      <ul id="warnings"><li>Yok</li></ul>
+      <button id="exportJson" type="button">Değişiklikleri indir (JSON)</button>
+    </aside>
+  </main>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

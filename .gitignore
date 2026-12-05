@@ -1,0 +1,39 @@
+# ---- Kişisel veri: ASLA repoya girmez (yarışma kuralı 10.4) ----
+data/
+outputs/
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.mp4
+*.mov
+*.webm
+!frontend/public/**/*.png
+!docs/**/*.png
+
+# ---- Lisanslı / büyük model dosyaları (herkes kendisi indirir) ----
+backend/assets/flame/
+*.pkl
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.task
+
+# ---- Python ----
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# ---- Node ----
+node_modules/
+frontend/dist/
+
+# ---- Editör / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env

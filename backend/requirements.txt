@@ -1,0 +1,7 @@
+# Çekirdek (her makinede, Mac dahil)
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+numpy>=1.26,<2.3
+pillow>=10.4
+trimesh==4.5.3

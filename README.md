@@ -75,19 +75,49 @@ README.md
 
 ## Ekip ve Git çalışma akışı
 
-| Branch | Sorumluluk |
-| --- | --- |
-| main | Entegre, çalışan sürüm |
-| feature/frontend | Arayüz ve 3D görüntüleme |
-| feature/reconstruction | Yapay zekâ ve 3D geometri |
-| feature/deformation | Burun deformasyon araçları |
-| feature/backend | API, fotoğraf analizi, doku ve GLB |
+| Rol | Branch | Sorumluluk | Makine |
+| --- | --- | --- | --- |
+| K1 · Geometri | `feature/reconstruction` | MediaPipe → FLAME uydurma, burun ince ayarı, iris ile ölçek | RTX 4070 + i7-13620H (test günü sunucu) |
+| K2 · Doku ve girdi | `feature/backend` | Fotoğraf analizi, poz sınıflama, uyarılar, video kareleri, UV doku, GLB | RTX 4060 (yedek sunucu) |
+| K3 · Burun araçları | `feature/deformation` | 12 burun aracı, bölge maskeleri, ölçüm çizgileri, fark haritası | RTX 3050 Ti + i7 11. nesil |
+| K4 · Arayüz ve teslim | `feature/frontend` | Arayüz, görünümler, karşılaştırma, export, README, sunum | MacBook Air M2 |
 
-Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e birleştirilir. Branch'ler ve klasörler henüz oluşturulmamıştır.
+- `main`: her zaman çalışan, entegre sürüm. Herkes kendi branch'inde çalışır, PR ile main'e birleştirir.
+- Ortak format: **[shared/CONTRACT.md](shared/CONTRACT.md)**. Araç tanımları tek kaynaktan gelir: `shared/nose_tools.json`.
+- Kod dondurma: **6 Aralık 12.30**, `git tag v1.0-test`.
 
 ## Kurulum
 
-Kurulum komutları, bağımlılık sürümleri ve çalıştırma talimatları ilk çalışan prototip tamamlandığında eklenecektir.
+### Backend (Python 3.11 / 3.12)
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scriptsctivate    macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt            # çekirdek (Mac dahil her makine)
+# CUDA makineleri ek olarak:
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements-ml.txt
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+Kontrol: `http://localhost:8000/api/health`, `http://localhost:8000/docs`
+
+### Frontend (Node 20+)
+```bash
+cd frontend
+npm install
+npm run dev                                         # http://localhost:5173
+# Backend başka makinedeyse (örn. 4070):
+API_URL=http://<4070-ip>:8000 npm run dev           # Windows PowerShell: $env:API_URL="http://<ip>:8000"; npm run dev
+```
+Açılışta şablon kafa yüklenir (`/api/template`). Böylece fotoğraf olmadan da araçlar ve görünümler geliştirilebilir.
+
+### Lisanslı model dosyaları (repoya girmez)
+- FLAME 2023 Open: https://flame.is.tue.mpg.de adresinden kayıt olup indirin, `backend/assets/flame/` altına koyun.
+- MediaPipe FaceLandmarker modeli: `backend/assets/face_landmarker.task`
+
+## Şu anki durum (iskelet, v0)
+- Uçtan uca akış çalışıyor: upload → `/api/reconstruct` → GLB → görüntüleyici, 6 görünüm, animasyonlu kamera, 12 slider, geri al/sıfırla, sayaç, changes.json.
+- Geometri, doku ve burun araçları şimdilik **yer tutucu**. Her modülün başında `TODO(...)` listesi var.
 
 ## Veri güvenliği ve lisans
 

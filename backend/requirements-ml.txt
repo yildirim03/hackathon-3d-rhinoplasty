@@ -1,0 +1,7 @@
+# Yapay zekâ / görüntü işleme (CUDA makineleri: 4070, 4060, 3050 Ti)
+# Önce torch'u CUDA ile ayrı kur:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+-r requirements.txt
+opencv-python>=4.10
+mediapipe>=0.10.18
+scipy>=1.13
