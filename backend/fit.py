@@ -292,7 +292,8 @@ SIL_RASTER_SIDE = 640
 SIL_FACE_WEIGHT = 0.5  # burun dışı (yanak/çene) silüet ağırlığı
 NOSE_RING_MM = 15.0
 LAP_W1, LAP_W2, DISP_W = 60.0, 600.0, 0.02  # 3 fotoğraflı akış için baz düzgünlük
-LAP_W1_PROFILE, LAP_W2_PROFILE = 6.0, 60.0  # 90° profil kabul edildiğinde gevşetilmiş düzgünlük
+LAP_W1_PROFILE, LAP_W2_PROFILE = 60.0, 600.0  # profilde de baz düzgünlük: 6/60 gerçek profillerde burnu
+# buruşturuyordu (kisi1-4 net setleri: sırtta yumru, kolumella/dudak bozulması; sentetik dev_kemer 2.34->2.81 mm)
 DELTA_LR = 8e-4
 REV_MIN_W = 1.0  # ters eşleşme yalnız burun ve yakın halkasında (tüm yüze açmak burnu kötüleştirdi)
 
@@ -540,7 +541,7 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
 
 # Profil, yüz noktası olmadan hizalanan kamerayla silüet aşamasına katılır.
 PROFILE_IN_GEOMETRY = True
-PROFILE_WEIGHT = 3.0
+PROFILE_WEIGHT = 1.5  # sentetik abartılı burunlar (nose_absurd, profilli ort.): 0.9 -> 3.40, 1.5 -> 3.30, 3.0 -> 3.44 mm
 
 
 def profile_match(verts, cam: "Camera", targets):

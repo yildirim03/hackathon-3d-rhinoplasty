@@ -64,3 +64,15 @@ Ayrıntılı kök neden ablasyonu için [`scripts/ablate_nose.py`](../scripts/ab
 | **Yeni 5 foto (+±90° profil iyileştirmesi)** | 3,25 mm | **0,13 / 0,99 / 1,98 / −1,41** | **0,58 / 0,58** | `right90`, `left90` |
 
 *Üç gerçek fotoğraflı doğrulama (SAM kapalı, CPU + Apple Silicon MPS):* toplam süre `12,46 sn` (`derinlik: 1,04 sn`); sağ çaprazda dış silüet burnu görmediği noktada derinlik kenarı otomatik devreye girerek `47` iç sırt noktası eşlemiştir.
+
+### Düzeltme: profilde düzgünlük ve ağırlık
+
+Gevşetilmiş profil Laplace'ı (6/60) ve `PROFILE_WEIGHT = 3,0` profil silüetine çok sıkı oturuyor ama gerçek 5'li fotoğraf setlerinde (kisi1–4) burun yüzeyini buruşturuyordu: sırtta yumrular, yamuk köprü, kolumella ve üst dudakta bozulma. Sentetik abartılı burun testinde (`scripts/nose_absurd.py`, profilli ortalama) de hata yükseliyordu. Düzgünlük baz değere (60/600), ağırlık 1,5'e alındı:
+
+| Ayar | dev kemer | çok geniş | eğri | sarkık uç | kalkık uç | ort. |
+|---|---:|---:|---:|---:|---:|---:|
+| Önceki main (ağ. 0,9, eşik 0,08) | 2,34 | 4,79 | 3,92 | 3,75 | 1,75 | 3,31 |
+| PR #11 (lap 6/60, ağ. 3,0) | 2,81 | 4,79 | 4,07 | 4,85 | 1,76 | 3,66 |
+| **Şimdi (lap 60/600, ağ. 1,5)** | 2,33 | 4,81 | 4,10 | 3,67 | 1,57 | **3,30** |
+
+Gevşek profil kabulü (0,14) korundu. Gerçek setlerde yüzey temiz kalırken profil burun silüeti hatası önceki main'e göre düşük ya da eşit (ör. kisi1 net: 0,63 → 0,28 mm).
