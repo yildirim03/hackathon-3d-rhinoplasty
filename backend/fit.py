@@ -520,7 +520,8 @@ def profile_match(verts, cam: "Camera", targets):
     med = float(np.median(d))
     return med, float(med * np.median(z) / cam.f * 1000)
 PROFILE_ICP = (5, 25)  # profil kamera hizalaması: (eşleşme turu, tur başına adım)
-PROFILE_ACCEPT = 0.06  # profil hizalaması: burun dışı (alın/dudak/çene) medyan hatası < bu * ölçek
+PROFILE_ACCEPT = 0.08  # profil hizalaması: burun dışı medyan hatası < bu * ölçek. 0.06 saç/alın kenarı yüzünden
+# doğru hizalanmış profilleri de eliyordu (kisi4 sağ profil 7.4 px, kisi1 video sol profil); bindirmelerle doğrulandı
 PROFILE_NOSE_MAX = 0.12  # büyük kemerli burunlarda bile üst güvenlik sınırı (alakasız foto elenir)
 
 
