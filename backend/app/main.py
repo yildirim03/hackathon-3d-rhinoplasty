@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import secrets
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -19,7 +21,13 @@ SHARED = ROOT / "shared"
 OUTPUTS.mkdir(exist_ok=True)
 
 app = FastAPI(title="3D Rhinoplasty API")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# Frontend Vite proxy üzerinden geldiği için CORS normalde gerekmez; gerekirse ALLOWED_ORIGINS ile aç.
+ORIGINS = os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173").split(",")
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["*"])
+
+MAX_IMAGES = 12
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_VIDEO_BYTES = 200 * 1024 * 1024
 app.mount("/outputs", StaticFiles(directory=OUTPUTS), name="outputs")
 app.mount("/shared", StaticFiles(directory=SHARED), name="shared")
 
@@ -30,6 +38,14 @@ def _gpu_name() -> str | None:
         return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
     except Exception:
         return None
+
+
+async def _read_capped(f: UploadFile, limit: int) -> bytes:
+    data = await f.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, [{"code": "too_large", "file": f.filename,
+                                   "message": f"Dosya çok büyük (en fazla {limit // (1024 * 1024)} MB)."}])
+    return data
 
 
 @app.get("/api/health")
@@ -59,16 +75,20 @@ async def reconstruct(
     person: str = Form("p1"),
     pipeline_version: str = Form("v0", alias="pipeline"),
 ) -> dict:
+    if len(images) > MAX_IMAGES:
+        raise HTTPException(422, [{"code": "too_many", "file": None,
+                                   "message": f"En fazla {MAX_IMAGES} fotoğraf yükleyin."}])
     if len(images) < 3:
         raise HTTPException(422, [{"code": "missing_pose", "file": None,
                                    "message": "Ön, sağ çapraz ve sol çapraz olmak üzere en az 3 fotoğraf yükleyin."}])
     safe_person = "".join(c for c in person if c.isalnum() or c in "-_") or "p"
-    job_id = f"{safe_person}-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    # tahmin edilemez kimlik: aynı ağdaki biri /outputs altındaki yüz modellerini sırayla deneyemesin
+    job_id = f"{safe_person}-{dt.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_urlsafe(9)}"
     out_dir = OUTPUTS / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    imgs = [(f.filename or f"img{i}", await f.read()) for i, f in enumerate(images)]
-    vid = (video.filename or "video", await video.read()) if video is not None else None
+    imgs = [(f.filename or f"img{i}", await _read_capped(f, MAX_IMAGE_BYTES)) for i, f in enumerate(images)]
+    vid = (video.filename or "video", await _read_capped(video, MAX_VIDEO_BYTES)) if video is not None else None
 
     result = pipeline.run(imgs, vid, out_dir, pipeline=pipeline_version)
     result.update({

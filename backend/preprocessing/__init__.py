@@ -16,6 +16,8 @@ from PIL import Image, ImageOps
 
 from app.types import Preprocessed, View, Warning_
 
+Image.MAX_IMAGE_PIXELS = 60_000_000  # dekompresyon bombasına karşı
+
 # MediaPipe gelene kadar: dosyalar ön, sağ, sol sırasıyla geldi varsayılır.
 _FALLBACK_ORDER = ["front", "right45", "left45", "right90", "left90"]
 
