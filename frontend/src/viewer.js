@@ -39,6 +39,9 @@ export class Viewer {
     this.mode = "after";
     this.split = 0.5;
     this.tween = null;
+    this.showDiffMap = false;
+    this.onDiffStats = null;
+    this.onRender = null;
     // Yalnız bir şey değiştiğinde çiz: GPU'yu arka uçtaki oturtmayla boşuna paylaşmayalım.
     this.dirty = true;
     this.controls.addEventListener("change", () => (this.dirty = true));
@@ -78,14 +81,16 @@ export class Viewer {
       specularIntensity: 0.35,
       sheen: 0.35, sheenRoughness: 0.8, sheenColor: new THREE.Color(0xffd9c7),
     });
+    const matAfter = mat.clone();
     src.material.dispose(); // dokusu yeni malzemeye geçti
     if (this.before) {
-      // önceki modelin GPU kaynaklarını bırak (iki mesh aynı malzeme ve dokuyu paylaşır)
+      // önceki modelin GPU kaynaklarını bırak
       this.scene.remove(this.before, this.after);
       this.before.geometry.dispose();
       this.after.geometry.dispose();
       this.before.material.map?.dispose();
       this.before.material.dispose();
+      this.after.material.dispose();
     }
     this.meta = meta;
     this.vmap = Int32Array.from(meta.vmap);
@@ -95,7 +100,7 @@ export class Viewer {
     const ga = g.clone();
     g.dispose(); // yüklenen özgün geometri yalnız kopyalamak için kullanılıyor
     this.before = new THREE.Mesh(gb, mat);
-    this.after = new THREE.Mesh(ga, mat);
+    this.after = new THREE.Mesh(ga, matAfter);
     this._smoothNormals(gb);
     this._smoothNormals(ga);
     this.scene.add(this.before, this.after);
@@ -173,7 +178,51 @@ export class Viewer {
     pos.needsUpdate = true;
     this._smoothNormals(this.after.geometry);
     this.after.geometry.computeBoundingSphere();
+    this._updateDiffMap();
     this.dirty = true;
+  }
+
+  setDiffMap(enabled) {
+    this.showDiffMap = Boolean(enabled);
+    this._updateDiffMap();
+    this.dirty = true;
+  }
+
+  _updateDiffMap() {
+    if (!this.before || !this.after) return;
+    const ga = this.after.geometry;
+    const p = ga.attributes.position.array;
+    const bn = this.before.geometry.attributes.normal?.array;
+    const n = p.length / 3;
+    let col = ga.getAttribute("color");
+    if (!col) {
+      col = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
+      ga.setAttribute("color", col);
+    }
+    const c = col.array;
+    let maxAbsMm = 0;
+    for (let i = 0; i < n; i++) {
+      const ix = i * 3;
+      const dx = p[ix] - this.base[ix], dy = p[ix + 1] - this.base[ix + 1], dz = p[ix + 2] - this.base[ix + 2];
+      const mm = Math.hypot(dx, dy, dz) * 1000.0;
+      if (mm > maxAbsMm) maxAbsMm = mm;
+      if (!this.showDiffMap) { c[ix] = c[ix + 1] = c[ix + 2] = 1; continue; }
+      const signed = bn && (dx * bn[ix] + dy * bn[ix + 1] + dz * bn[ix + 2]) < 0 ? -mm : mm;
+      if (mm < 0.03) { c[ix] = 0.9; c[ix + 1] = 0.92; c[ix + 2] = 0.94; }
+      else if (signed >= 0) {
+        const t = Math.min(1, signed / 4.0);
+        c[ix] = 1; c[ix + 1] = 0.88 - 0.68 * t; c[ix + 2] = 0.84 - 0.72 * t;
+      } else {
+        const t = Math.min(1, Math.abs(signed) / 4.0);
+        c[ix] = 0.88 - 0.75 * t; c[ix + 1] = 0.9 - 0.38 * t; c[ix + 2] = 1;
+      }
+    }
+    col.needsUpdate = true;
+    if (this.after.material.vertexColors !== this.showDiffMap) {
+      this.after.material.vertexColors = this.showDiffMap;
+      this.after.material.needsUpdate = true;
+    }
+    this.onDiffStats?.({ maxAbsMm: Number(maxAbsMm.toFixed(2)) });
   }
 
   setView(id, animate = true) {
@@ -246,10 +295,44 @@ export class Viewer {
         r.setScissor(0, 0, w, h); r.clear(); r.render(this.scene, this.camera);
       }
     }
+    this.onRender?.();
+  }
+
+  capturePair(viewId, w = 380, h = 440) {
+    const v = VIEWS.find((x) => x.id === viewId) || VIEWS[0];
+    const cam = new THREE.PerspectiveCamera(24, w / h, 0.01, 10);
+    cam.position.copy(new THREE.Vector3(...v.dir).normalize().multiplyScalar(D).add(this.target));
+    cam.lookAt(this.target);
+    cam.updateMatrixWorld();
+
+    const prevLight = this.headlight.position.clone();
+    this.headlight.position.copy(cam.position).add(new THREE.Vector3(0.1, 0.25, 0));
+
+    const off = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+    off.setSize(w, h, false);
+    off.outputColorSpace = THREE.SRGBColorSpace;
+    off.setClearColor(0xf4f6f7, 1);
+
+    this.before.visible = true; this.after.visible = false;
+    off.render(this.scene, cam);
+    const beforeUrl = off.domElement.toDataURL("image/png");
+
+    this.before.visible = false; this.after.visible = true;
+    off.render(this.scene, cam);
+    const afterUrl = off.domElement.toDataURL("image/png");
+
+    off.dispose();
+    this.headlight.position.copy(prevLight);
+    this.dirty = true;
+    return { beforeUrl, afterUrl };
   }
 
   async exportEdited() {
-    const mesh = new THREE.Mesh(this.after.geometry, this.after.material);
-    return new GLTFExporter().parseAsync(mesh, { binary: true });
+    const cleanGeo = this.after.geometry.clone();
+    cleanGeo.deleteAttribute("color");
+    const mesh = new THREE.Mesh(cleanGeo, this.before.material);
+    const out = await new GLTFExporter().parseAsync(mesh, { binary: true });
+    cleanGeo.dispose();
+    return out;
   }
 }
