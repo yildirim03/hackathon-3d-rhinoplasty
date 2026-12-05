@@ -8,8 +8,11 @@ outputs/
 *.webm
 *.heic
 
-# Yerel model dosyaları, önbellek ve kopyalanan diğer varlıklar
-/assets/
+# Yerel model dosyaları, önbellek ve kopyalanan diğer varlıklar. FLAME 2023 Open (CC-BY-4.0) repoda;
+# MediaPipe ve SAM modelleri scripts/download_models.py ile iner, önbellek ilk çalıştırmada üretilir.
+/assets/*
+!/assets/flame/
+/assets/flame/*
 backend/assets/
 
 # Yarışma belgesi
@@ -51,3 +54,9 @@ report*.html
 *.pth
 *.ckpt
 *.safetensors
+
+# Repoda tutulan FLAME dosyaları (yukarıdaki *.pkl / *.npz kurallarının istisnası)
+!/assets/flame/flame2023_Open.pkl
+!/assets/flame/FLAME_masks.pkl
+!/assets/flame/mediapipe_landmark_embedding.npz
+!/assets/flame/LICENSE.md

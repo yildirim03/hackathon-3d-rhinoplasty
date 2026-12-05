@@ -79,12 +79,20 @@ backend/            FastAPI sunucusu ve rekonstrüksiyon akışı
   sam.py            SAM 2.1 ile keskin kafa sınırı
 frontend/           Vite + Three.js arayüzü
 scripts/            kurulum, test ve hata ayıklama betikleri
-assets/             (git dışı) FLAME, MediaPipe modelleri, önbellek
+assets/             FLAME (repoda); MediaPipe/SAM modelleri ve önbellek (git dışı, kurulumda iner)
 ```
 
 ## Kurulum
 
-Gereken: Python 3.12, Node.js 20+, NVIDIA GPU + güncel sürücü (CPU'da da çalışır, daha yavaş).
+Gereken: Python 3.12, Node.js 20+, Git, NVIDIA GPU + güncel sürücü (CPU'da da çalışır, daha yavaş).
+
+Tek komut (ortam, PyTorch, SAM 2, modeller, UV atlası, arayüz derlemesi):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup.ps1
+```
+
+Ardından `.venv\Scripts\python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000` → http://localhost:8000. Elle kurulum adımları:
 
 ```powershell
 uv venv --python 3.12 .venv
@@ -93,7 +101,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 $env:SAM2_BUILD_CUDA = "0"; uv pip install --python .venv\Scripts\python.exe --no-deps git+https://github.com/facebookresearch/sam2.git
 ```
 
-FLAME 2023 Open kayıt gerektirir: https://flame.is.tue.mpg.de → Downloads → "FLAME 2023 Open" paketindeki `flame2023_Open.pkl` dosyasını `assets/flame/` altına koyun. Ardından diğer modeller:
+FLAME 2023 Open (CC-BY-4.0), FLAME maskeleri ve MediaPipe gömmesi repoda `assets/flame/` altında gelir (atıf: `assets/flame/LICENSE.md`). MediaPipe ve SAM 2 modelleri indirilir, UV atlası önceden hesaplanır:
 
 ```powershell
 .venv\Scripts\python scripts\download_models.py
