@@ -50,7 +50,7 @@ def _edge_rows(verts, flame, cam, target, field):
     return design, residuals
 
 
-def refine_nose(verts, flame, cams, views, landmark_ids, outlines):
+def refine_nose(verts, flame, cams, views, landmark_ids, outlines, oblique_drop=(), oblique_yaw=20.0):
     # Keep cameras fixed so that local evidence changes the nose rather than head pose.
     if len(cams) < 3:
         return verts
@@ -87,8 +87,12 @@ def refine_nose(verts, flame, cams, views, landmark_ids, outlines):
         # Jacobian of perspective projection, normalized to model millimetres.
         normalized = (px - [cam.cx, cam.cy]) / cam.f
         jac = cam.R[:2] - normalized[..., None] * cam.R[2]
-        design.append((weights[:, None, :, None] * jac[:, :, None, :]).reshape(len(ids), 2, -1))
-        residuals.append((view["lmk"][ids, :2] - px) * (1000 * z / cam.f)[:, None])
+        # çapraz görünümde MediaPipe burun ucu/kanadı şablona döner: o satırlar sıfırlanır
+        keep = np.ones(len(ids))
+        if abs(view.get("info", {}).get("yaw", 0)) > oblique_yaw:
+            keep = (~np.isin(ids, list(oblique_drop))).astype(float)
+        design.append((weights[:, None, :, None] * jac[:, :, None, :]).reshape(len(ids), 2, -1) * keep[:, None, None])
+        residuals.append((view["lmk"][ids, :2] - px) * (1000 * z / cam.f)[:, None] * keep[:, None])
     A = np.concatenate(design)
     b = np.concatenate(residuals)
     if not np.isfinite(b).all():
@@ -116,9 +120,12 @@ def refine_nose(verts, flame, cams, views, landmark_ids, outlines):
     candidate = verts + (.001 * displacement).astype(verts.dtype)
     moved = (candidate[faces] * bary[..., None]).sum(axis=1)
     for cam, view in zip(cams, views):
-        target = view["lmk"][ids, :2]
-        before = np.linalg.norm(cam.project(anchors)[0] - target, axis=1)
-        after = np.linalg.norm(cam.project(moved)[0] - target, axis=1)
+        sel = np.ones(len(ids), bool)
+        if abs(view.get("info", {}).get("yaw", 0)) > oblique_yaw:
+            sel = ~np.isin(ids, list(oblique_drop))
+        target = view["lmk"][ids[sel], :2]
+        before = np.linalg.norm(cam.project(anchors[sel])[0] - target, axis=1)
+        after = np.linalg.norm(cam.project(moved[sel])[0] - target, axis=1)
         if after.mean() > before.mean() + .15:
             return verts
     return candidate
