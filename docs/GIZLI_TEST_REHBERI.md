@@ -60,6 +60,25 @@ Organizasyonun verdiği 6 karakterlik takım koduyla giriş yapıp aşağıdaki 
 - [ ] **Sunum dosyası:** `docs/sunum.html` üzerinden `PDF Olarak Kaydet / Yazdır` ile alınan 6 slaytlık PDF
 - [ ] **Demo ekran kaydı (önerilen 2–3 dk):** Yükleme, `< 1 dk` üretim, 6 görünüm, araçlar, perde/yan yana, ölçüm, fark haritası ve GLB/JSON/Pafta dışa aktarma akışı
 
+## 3.1. Prova sonucu (6 Aralık 01.50) ve hız uyarısı
+
+Jürinin vereceği biçimde ham klasörler (fotoğraf + video) arayüze art arda yüklendi, ekran kaydı alındı:
+
+| Kişi | Girdi | Kontrol | Yüklemeden modele | Profil |
+|---|---|---:|---:|---|
+| A | 6 fotoğraf + video | 3,5 sn | 85 sn | iki profil videodan, 0,34 / 0,54 mm |
+| B | 3 fotoğraf + video | 2,3 sn | 81 sn | iki profil videodan, 0,33 / 0,61 mm |
+| C | 5 fotoğraf | 2,2 sn | 68 sn | iki profil fotoğraftan, 0,30 / 0,30 mm |
+
+Üç kişide de model çıktı, açılar otomatik yerleşti, GLB ve JSON indirildi, tarayıcıda hata yok.
+
+**Süre uyarısı:** Aynı kod birkaç saat önce aynı bilgisayarda 28–33 sn sürüyordu. Provada CPU'daki adımlar dahil her aşama yaklaşık 2 kat yavaşladı (ör. MediaPipe 1,6 → 4,5 sn). Yani kod değil, makinenin güç/ısı durumu yavaşlamış. +20 hız bonusu (< 1 dk) için test üretiminden önce:
+
+- [ ] Şarj aleti takılı, Windows güç modu **En iyi performans**, OMEN Gaming Hub / Command Center'da **Performans** modu.
+- [ ] Başka GPU kullanan uygulama yok; eski `python` süreçleri kapalı (Görev Yöneticisi).
+- [ ] Sunucu ısınmış (`isinma tamam` satırı) ve bir deneme üretimi yapılmış.
+- [ ] Bir deneme üretiminde süre < 40 sn görülmeden gerçek teste geçmeyin.
+
 ---
 
 ## 4. Etkinlik Sonu KVKK Temizliği
