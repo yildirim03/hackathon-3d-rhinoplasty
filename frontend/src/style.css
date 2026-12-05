@@ -131,3 +131,9 @@ button.danger { color: var(--danger); }
 .pc-ov { position: absolute; inset: 0; pointer-events: none; }
 .pc-empty { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 12px; text-align: center; }
 @media (max-width: 860px) { .pc-grid { grid-template-columns: 1fr; } }
+
+/* Toplu yükleme alanı (K2) */
+.bulk { display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center; padding: 18px; margin: 0 0 18px; border: 2px dashed var(--accent); border-radius: 14px; background: var(--card); cursor: pointer; }
+.bulk.over { background: #e6f4f4; }
+.bulk span { color: var(--muted); font-size: 13px; }
+.bulk .bulk-msg { color: var(--ink); font-weight: 500; }

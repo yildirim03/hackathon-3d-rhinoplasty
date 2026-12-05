@@ -17,6 +17,12 @@
         <h1>Üç fotoğraf yükleyin</h1>
         <p>Önden, sağ çaprazdan ve sol çaprazdan çekilmiş üç fotoğraf yeterli. İyi ve eşit ışık, nötr ifade, alın açık ve gözlüksüz olmalı; yüz kadrajın büyük bölümünü kaplamalı.</p>
       </section>
+      <label class="bulk" id="bulk">
+        <input type="file" accept="image/*,video/*" multiple hidden>
+        <b>Tüm fotoğrafları ve videoyu buraya bırakın</b>
+        <span>Açılar otomatik bulunur, her fotoğraf kendi yerine yerleşir. Video eksik açıları (özellikle profilleri) tamamlar; tek başına video da yeterli.</span>
+        <span class="bulk-msg" id="bulk-msg"></span>
+      </label>
       <section class="slots" id="required-slots"></section>
       <details class="optional">
         <summary>İsteğe bağlı: profil fotoğrafları (burun profilini netleştirir)</summary>
