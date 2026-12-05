@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pro Sicht · 3D Burun Simülasyonu Sunumu</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131b29;
+      --border: #273449;
+      --ink: #f1f5f9;
+      --mute: #94a3b8;
+      --accent: #14b8a6;
+      --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+    }
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 15, 23, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .toolbar button {
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .toolbar button.primary {
+      background: var(--accent);
+      color: #04201c;
+      border-color: transparent;
+    }
+    .deck {
+      max-width: 1080px;
+      margin: 24px auto;
+      padding: 0 20px 60px;
+      display: grid;
+      gap: 28px;
+    }
+    .slide {
+      background: linear-gradient(155deg, #131c2b, #0e141f);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 36px 42px;
+      min-height: 520px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      page-break-after: always;
+    }
+    .kicker {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    h1 {
+      font-size: clamp(28px, 4vw, 42px);
+      line-height: 1.1;
+      margin: 0 0 14px;
+    }
+    h2 {
+      font-size: clamp(22px, 3vw, 30px);
+      margin: 0 0 14px;
+    }
+    .lead {
+      font-size: 18px;
+      color: var(--mute);
+      max-width: 68ch;
+      margin: 0 0 22px;
+    }
+    .grid2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .grid3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card h3 {
+      margin: 0 0 6px;
+      font-size: 16px;
+      color: var(--blue);
+    }
+    .card p, .card li {
+      font-size: 14px;
+      color: #cbd5e1;
+      margin: 0;
+    }
+    ul { margin: 8px 0 0; padding-left: 18px; }
+    li { margin-bottom: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--mute); font-size: 13px; }
+    .slide-foot {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--mute);
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      margin-top: 24px;
+    }
+    .big-num {
+      font-size: 32px;
+      font-weight: 800;
+      color: var(--accent);
+      display: block;
+    }
+    @media print {
+      .toolbar { display: none; }
+      body { background: #0b0f17; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .deck { margin: 0; padding: 0; gap: 0; }
+      .slide { border-radius: 0; min-height: 100vh; }
+    }
+    @media (max-width: 780px) {
+      .grid2, .grid3 { grid-template-columns: 1fr; }
+      .slide { padding: 24px 20px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div><strong>Pro Sicht · Jüri Sunumu (6 Slayt + 8 Soru-Cevap)</strong></div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" onclick="window.scrollBy({top:-560,behavior:'smooth'})">↑ Önceki</button>
+      <button type="button" onclick="window.scrollBy({top:560,behavior:'smooth'})">↓ Sonraki</button>
+      <button type="button" class="primary" onclick="window.print()">PDF Olarak Kaydet / Yazdır</button>
+    </div>
+  </div>
+
+  <main class="deck">
+    <!-- SLAYT 1 -->
+    <section class="slide">
+      <div>
+        <div class="kicker">Slayt 1 / 6 · Marmara Bölgesi Yapay Zekâ Hackathonu</div>
+        <h1>Telefon Fotoğrafından Gerçekçi 3D Burun Simülasyonu</h1>
+        <p class="lead">
+          Klinik tarayıcı veya 2D rötuş yerine; ön ve ±45° üç telefon fotoğrafından saniyeler içinde kişinin kendi
+          dokusuyla 3D kafa üreten, milimetrik burun planlaması ve Öncesi/Sonrası karşılaştırması sunan web uygulaması.
+        </p>
+        <div class="grid3">
+          <div class="card">
+            <span class="big-num">&lt; 60 sn</span>
+            <h3>Yüksek Hızlı Üretim</h3>
+            <p>Soğuk başlangıçsız ön ısıtmalı akış ve hızlı landmark/doku izdüşümü.</p>
+          </div>
+          <div class="card">
+            <span class="big-num">12 Araç</span>
+            <h3>Gerçek 3D Deformasyon</h3>
+            <p>6 temel + 6 ek burun aracı gerçek mm/derece yer değiştirmesiyle çalışır.</p>
+          </div>
+          <div class="card">
+            <span class="big-num">6 Açı</span>
+            <h3>Klinik Karşılaştırma</h3>
+            <p>Yan yana, kaydırmalı perde, ölçüm çizgileri, fark haritası ve PNG/PDF pafta.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Pro Sicht Sponsor Konusu</span><span>Sakarya Üniversitesi · 5–6 Aralık 2026</span></div>
+    </section>
+
+    <!-- SLAYT 2 -->
+    <section class="slide">
+      <div>
+        <div class="kicker">Slayt 2 / 6 · Problem ve Yaklaşımımız</div>
+        <h2>Neden Sabit Topolojili Şablon + Kişiye Özgü İnce Ayar?</h2>
+        <div class="grid2">
+          <div class="card">
+            <h3>Problem</h3>
+            <ul>
+              <li>2D fotoğraf rötuşu profili, burun hacmini ve alttan görünümü göstermez.</li>
+              <li>Klinik 3D tarayıcılar pahalı ve erişimi sınırlıdır.</li>
+              <li>Genel tek-görsel 3D üreticiler (ve ağır difüzyon/NeRF) dakikalar sürer ve burnu ortalama yüze çeker.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Çözüm Mimarimiz</h3>
+            <ul>
+              <li><strong>Katmanlı Pipeline (v0–v3):</strong> Hata durumunda tek tıkla veya otomatik güvenli geri düşme.</li>
+              <li><strong>Sabit Topoloji:</strong> Burun bölgeleri şablon üzerinde bir kez tanımlanıp her kişiye otomatik uyarlanır.</li>
+              <li><strong>Kişinin Kendi Dokusu:</strong> Ön, ±45°, ±90° ve video kareleri UV'ye kosinüs ağırlığıyla harmanlanır.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Yaklaşım Gerekçesi</span><span>2 / 6</span></div>
+    </section>
+
+    <!-- SLAYT 3 -->
+    <section class="slide">
+      <div>
+        <div class="kicker">Slayt 3 / 6 · Teknik Akış ve Araçlar</div>
+        <h2>Uçtan Uca Teknik Mimari ve Gerçek mm Ölçeği</h2>
+        <div class="grid2">
+          <div class="card">
+            <h3>Arka Uç (FastAPI + Python)</h3>
+            <ul>
+              <li><strong>F2 Kontrol:</strong> OpenCV ile bulanıklık (Laplacian), ışık ve yüz kadraj uyarısı.</li>
+              <li><strong>Ölçek Kalibrasyonu:</strong> İris çapı `11.7 mm` referans alınarak gerçek metre/mm dönüşümü.</li>
+              <li><strong>Çıktı:</strong> Standart glTF 2.0 `.glb` + `landmarks.json` + zamanlama metrikleri.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Ön Yüz (React + TypeScript + Three.js)</h3>
+            <ul>
+              <li><strong>Deformasyon:</strong> Her araç için tepe değeri `1.0 mm` normalize edilmiş yumuşak RBF alanları; UV dikişinde birleştirilmiş normaller.</li>
+              <li><strong>Doğrulama:</strong> F16 Fark Haritası `Max Δ mm` değeri, kaydırıcıdaki mm değerini birebir doğrular.</li>
+              <li><strong>Kamera & Perde:</strong> F7'de 0.82 sn easing geçişi; F9'da WebGL `setScissor` piksel hizalı perde.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Teknik Derinlik</span><span>3 / 6</span></div>
+    </section>
+
+    <!-- SLAYT 4 -->
+    <section class="slide">
+      <div>
+        <div class="kicker">Slayt 4 / 6 · Canlı Demo Akışı</div>
+        <h2>5 Adımda Demo Senaryosu</h2>
+        <div class="grid2">
+          <div class="card">
+            <h3>Adım 1–3: Üretim & Doğrulama</h3>
+            <ul>
+              <li><strong>1. Yükle:</strong> Toplu sürükle-bırak ile 3 zorunlu fotoğraf (+ isteğe bağlı video).</li>
+              <li><strong>2. Üret:</strong> Ekrandaki büyük sayaç `&lt; 60 sn` içinde tamamlanır.</li>
+              <li><strong>3. Benzerlik:</strong> Fotoğrafla Karşılaştır ekranında aynı açı ve % uyum kontrolü.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Adım 4–5: Düzenleme & Çıktı</h3>
+            <ul>
+              <li><strong>4. Düzenle:</strong> Kemer, çıkıklık, kalkıklık ve kanat tabanı kaydırıcıları (otomatik profil/alt açı geçişi + perde + ölçüm + fark haritası).</li>
+              <li><strong>5. Dışa Aktar:</strong> Orijinal &amp; düzenlenmiş `.glb`, `changes.json` ve 6 görünüm PNG/PDF pafta.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Canlı Demo Akışı</span><span>4 / 6</span></div>
+    </section>
+
+    <!-- SLAYT 5 -->
+    <section class="slide">
+      <div>
+        <div class="kicker">Slayt 5 / 6 · Lisanslar, Sınırlar ve KVKK</div>
+        <h2>Açık Kaynak Lisans Beyanı ve Bilinen Sınırlar</h2>
+        <table>
+          <thead>
+            <tr><th>Bileşen</th><th>Lisans</th><th>Kullanım &amp; KVKK Notu</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>FLAME 2023 Open / ICT-FaceKit</td><td>CC-BY-4.0 / MIT</td><td>Yalnız geometri; NC lisanslı hazır albedo kullanılmadı</td></tr>
+            <tr><td>MediaPipe Face Landmarker &amp; OpenCV</td><td>Apache-2.0</td><td>Yerel nokta tespiti, F2 kontrol ve UV harmanlama</td></tr>
+            <tr><td>Three.js, React, FastAPI, Pillow</td><td>MIT / HPND</td><td>3D sahne, arayüz ve GLB 2.0 paketleme</td></tr>
+          </tbody>
+        </table>
+        <div class="grid2" style="margin-top:16px">
+          <div class="card">
+            <h3>Bilinen Sınırlar</h3>
+            <p>Saç geometrisi yoktur (ten/saç rengiyle harmanlanır); ölçek iris tahminine bağlıdır (±%5); düşük ışıkta doku netliği azalır.</p>
+          </div>
+          <div class="card">
+            <h3>KVKK Önlemleri</h3>
+            <p>Fotoğraf ve modeller `.gitignore` ile repodan hariç tutulur; hiçbir dış sunucuya gönderilmez; etkinlik sonunda tek tıkla silinir.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Lisans ve Etik</span><span>5 / 6</span></div>
+    </section>
+
+    <!-- SLAYT 6 -->
+    <section class="slide">
+      <div>
+        <div class="kicker">Slayt 6 / 6 · Jüri Sorularına Hazır Cevaplar</div>
+        <h2>Sık Sorulabilecek 8 Jüri Sorusu</h2>
+        <table>
+          <thead><tr><th>Soru</th><th>Kısa ve Net Cevap</th></tr></thead>
+          <tbody>
+            <tr><td>1. Hangi modeli hangi adımda kullandınız?</td><td>MediaPipe (478 nokta/poz) → FLAME / anatomik şablon uydurma → burun ince ayarı → çok açılı UV harmanlama → Three.js RBF morph alanları.</td></tr>
+            <tr><td>2. Neden bu model? Başka ne denediniz?</td><td>Sabit topoloji ile burun bölgeleri bir kez tanımlanır ve &lt;1 dk çalışır. VGGT erişim, NC lisans ve hız riski nedeniyle ana yol yapılmadı.</td></tr>
+            <tr><td>3. Hazır modelin üzerine ne eklediniz?</td><td>Çok görüntülü poz uyumu, burun ince ayarı, UV doku harmanlama, 12 araç, canlı ölçüm çizgileri, fark haritası ve 6 görünüm pafta.</td></tr>
+            <tr><td>4. Burun neden ortalama değil?</td><td>Şablon sadece başlangıçtır; kişinin oranları ve ±45°/±90° fotoğrafları burun geometrisini ve dokuyu kişiye özel günceller.</td></tr>
+            <tr><td>5. Kaydırıcıdaki mm doğruluğunu nasıl kontrol ettiniz?</td><td>Tüm mm araçlarının yer değiştirme alanı tepe değeri `1.0 mm` olarak normalize edilir; F16 Fark Haritası canlı `Max Δ mm` değerini gösterir.</td></tr>
+            <tr><td>6. Nerede yetersiz kaldınız?</td><td>Saç/kulak detaylı geometrisi yerine doku harmanlama var; süre olsa saç geometrisi ve yoğun çoklu-görüş derinlik iyileştirmesi eklerdik.</td></tr>
+            <tr><td>7. En çok süre hangi adımda harcanıyor?</td><td>Canlı `timings` (landmarks / fit / texture) üst barda ölçülür; donanım bilgisi sunum başında beyan edilir.</td></tr>
+            <tr><td>8. Lisanslar ve KVKK?</td><td>Tüm kütüphaneler MIT/Apache-2.0/CC-BY-4.0; NC albedo kullanılmadı; veriler yerelde işlenip etkinlik sonunda siliniyor.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-foot"><span>Teşekkürler · Sorularınız?</span><span>6 / 6</span></div>
+    </section>
+  </main>
+</body>
+</html>

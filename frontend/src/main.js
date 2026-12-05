@@ -1,5 +1,7 @@
 import "./style.css";
 import { Viewer, VIEWS, TOOL_VIEW } from "./viewer.js";
+import { buildAnchorIndices, renderMeasurements } from "./measurements.js";
+import { exportSixViewPafta, openPhotoCompareModal } from "./pafta.js";
 
 const $ = (s) => document.querySelector(s);
 const fmt = (n, d = 1) => n.toLocaleString("tr-TR", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -161,6 +163,17 @@ $("#btn-build").addEventListener("click", async () => {
 const viewer = new Viewer($("#c"));
 window.__viewer = viewer; // hata ayıklama
 let values = {}, history = [];
+let anchors = null, showMeasure = false, showDiff = false;
+
+viewer.onDiffStats = (s) => {
+  $("#diff-max").textContent = `Max Δ: ${s.maxAbsMm.toFixed(2)} mm`;
+  $("#btn-diff").textContent = showDiff ? `Fark (${s.maxAbsMm.toFixed(1)} mm)` : "Fark (F16)";
+};
+viewer.onRender = () => {
+  if (showMeasure && anchors) {
+    renderMeasurements($("#measure-svg"), $("#measure-card"), viewer, anchors);
+  }
+};
 
 function buildViewButtons() {
   const box = $("#views");
@@ -240,6 +253,7 @@ function placeHandle() { $("#curtain-handle").style.left = `${viewer.split * 100
 
 async function openEditor() {
   await viewer.load(`/api/runs/${runId}/model.glb`, meta);
+  anchors = buildAnchorIndices(viewer.base, meta.keypoints);
   values = {}; history = [];
   buildTools();
   $("#upload-screen").classList.add("hidden");
@@ -247,6 +261,7 @@ async function openEditor() {
   viewer.resize();
   goView("front");
   $("#dl-glb").href = `/api/runs/${runId}/model.glb`;
+  viewer.invalidate();
 }
 
 function renderInfo() {
@@ -277,6 +292,34 @@ $("#dl-json").addEventListener("click", () => {
 });
 $("#dl-edited").addEventListener("click", async () => {
   download(new Blob([await viewer.exportEdited()], { type: "model/gltf-binary" }), "model_sonrasi.glb");
+});
+$("#dl-pafta").addEventListener("click", () => {
+  exportSixViewPafta(viewer, { views: VIEWS, tools: meta?.tools || [], values, totalSec, asPdf: false });
+});
+$("#dl-pdf").addEventListener("click", () => {
+  exportSixViewPafta(viewer, { views: VIEWS, tools: meta?.tools || [], values, totalSec, asPdf: true });
+});
+$("#btn-photo-compare").addEventListener("click", () => {
+  openPhotoCompareModal({ viewer, previews });
+});
+$("#btn-measure").addEventListener("click", () => {
+  showMeasure = !showMeasure;
+  $("#btn-measure").classList.toggle("on", showMeasure);
+  $("#measure-svg").classList.toggle("hidden", !showMeasure);
+  $("#measure-card").classList.toggle("hidden", !showMeasure);
+  if (showMeasure && anchors) renderMeasurements($("#measure-svg"), $("#measure-card"), viewer, anchors);
+});
+$("#btn-diff").addEventListener("click", () => {
+  showDiff = !showDiff;
+  $("#btn-diff").classList.toggle("on", showDiff);
+  $("#diff-legend").classList.toggle("hidden", !showDiff);
+  viewer.setDiffMap(showDiff);
+});
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !$("#editor-screen").classList.contains("hidden")) {
+    e.preventDefault();
+    if (history.length) { values = JSON.parse(history.pop()); syncTools(); }
+  }
 });
 $("#btn-new").addEventListener("click", () => {
   $("#editor-screen").classList.add("hidden");
