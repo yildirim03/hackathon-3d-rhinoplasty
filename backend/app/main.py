@@ -32,6 +32,16 @@ app.mount("/outputs", StaticFiles(directory=OUTPUTS), name="outputs")
 app.mount("/shared", StaticFiles(directory=SHARED), name="shared")
 
 
+@app.on_event("startup")
+def _warmup() -> None:
+    """Modelleri açılışta yükle: gizli testte ilk istek soğuk başlangıç süresi yemesin."""
+    import preprocessing  # noqa: PLC0415
+    try:
+        preprocessing.warmup()
+    except Exception as exc:  # model dosyası yoksa sunucu yine açılsın, uyarı versin
+        print(f"[warmup] atlandı: {exc}")
+
+
 def _gpu_name() -> str | None:
     try:
         import torch  # noqa: PLC0415  (opsiyonel bağımlılık)

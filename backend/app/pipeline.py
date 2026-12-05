@@ -36,7 +36,7 @@ def run(images: list[tuple[str, bytes]], video: tuple[str, bytes] | None, out_di
 
     return {
         "timings": timings,
-        "poses": {v.pose: v.name for v in pre.views if v.pose},
+        "poses": {v.pose: v.name for v in pre.views if v.pose and not v.from_video},
         "used_video_frames": sum(v.from_video for v in pre.views),
         "pipeline": pipeline,
         "placeholder": fit.placeholder,
