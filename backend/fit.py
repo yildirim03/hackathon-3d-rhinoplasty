@@ -8,6 +8,7 @@ import torch
 
 from .raster import model_silhouette
 from .head_contour import refine_head
+from .nose_fit import refine_nose
 from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import FLAME, load_masks, rodrigues
 
@@ -236,6 +237,15 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
                                             load_masks(), zip(cams[:nv], sil_targets), rear_views)
             log("Kontur düzeltmesi (mm), yanak / çene / arka: " +
                 " / ".join(f"{value:.2f}" for value in adjustment))
+            proposal = refine_nose(verts, flame, cams[:nv], views, MP_NOSE, sil_targets[:nv])
+            # Preserve previously accepted profile contours.
+            for cam, target in zip(cams[nv:], sil_targets[nv:]):
+                before = profile_match(verts, cam, target)
+                after = profile_match(proposal, cam, target)
+                if before and (after is None or after[1] > before[1] + .1):
+                    break
+            else:
+                verts = proposal
         L = flame.landmarks(torch.as_tensor(verts, device=dev)).cpu().numpy()
         for i, cam in enumerate(cams[:nv]):
             p, _ = cam.project(L)
