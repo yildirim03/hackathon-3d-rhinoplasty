@@ -46,10 +46,10 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 - [x] Araca göre kamera açısı, geri alma ve sıfırlama
 - [x] Yan yana ve perde tipi öncesi/sonrası karşılaştırma
 - [x] Orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON dosyası dışa aktarma
-- [x] 1 dakikanın altında model üretimi (ölçülen: ~18–20 sn)
+- [x] 1 dakikanın altında model üretimi (RTX 4060 Laptop, sıcak sunucu: ~24–27 sn; tarayıcı aynı GPU'yu kullanırken ~45 sn)
 - [x] Profil (±90°) fotoğraflarının silüet için kullanılması
 - [x] Video girdisi (bonus): videodan profil kareleri
-- [ ] Ek 6 burun aracı, ölçüm çizgileri, fark haritası, pafta (bonus)
+- [x] Ek 6 burun aracı, ölçüm çizgileri (F15), fark haritası (F16), 6 görünüm pafta (F17)
 
 ### Burun araçları
 
@@ -60,7 +60,13 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 | Burun ucu kalkıklığı | ±15° | Profil |
 | Burun ucu genişliği | −3 / +1 mm | Ön |
 | Kanat tabanı genişliği | −4 / +2 mm | Alt |
-| Burun sırtı genişliği | ±2 mm | Ön |
+| Burun sırtı genişliği | −3 / +2 mm | Ön |
+| *Ek:* Burun kökü | ±3 mm | Profil |
+| *Ek:* Burun uzunluğu | ±5 mm | Profil |
+| *Ek:* Delikler arası köprü | ±3 mm | Profil |
+| *Ek:* Kanat açıklığı | ±2 mm | Alt |
+| *Ek:* Eğrilik düzeltme | %0–100 | Ön |
+| *Ek:* Uç üstü çukurluğu | ±2 mm | Çapraz |
 
 FLAME metre ölçeğindedir; mm değerleri modelin kendi ölçeğinde uygulanır. Fiziksel doğruluk ölçek kalibrasyonuna (kamera odak tahmini) bağlıdır.
 
@@ -127,20 +133,12 @@ Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] 
 - Odak uzaklığı sabit varsayılır (uzun kenarın 0,9 katı). 2x/3x portre lensiyle çekimde perspektif ve dolayısıyla mm ölçeği biraz kayabilir.
 - Sol/sağ çaprazda üst dudak silüeti burun düzeltmesinin etki alanı (10 mm) dışında kaldığından birkaç mm önde kalabiliyor; bu alanı tüm yüze açmak burnu kötüleştirdi.
 - Profil fotoğrafı yüz noktası olmadan hizalandığından kamerası kusursuz değil; bu yüzden geometriye düşük ağırlıkla katılır. Sentetik testte burun şekil hatası 3 ve 5 fotoğrafla aynıdır (0,43 mm); gerçek profil fotoğraflarıyla henüz ölçülmedi.
-- Süreler makinenin anlık yüküne duyarlıdır (doku ve rasterleştirme CPU'da): sıcak sunucuda 18–20 sn, yük altında 30–45 sn ölçüldü.
+- Süreler makinenin anlık yüküne duyarlıdır: rasterleştirme GPU'da, dokunun bir kısmı CPU'da. Tarayıcı WebGL ile aynı GPU'yu paylaşınca süre uzar.
+- Burun ayırt ediciliği: MediaPipe burun noktaları çapraz (45°) açıda ortalama bir buruna doğru kayar (sentetik testte uzun burunda 13–23 px); bu yüzden çapraz görünümde burun ucu/kanat noktaları kullanılmaz, burun şekli silüetten gelir. Ölçüm: `scripts/nose_bench.py`, `scripts/nose_absurd.py`.
 
-## Ekip ve Git çalışma akışı
+## Git çalışma akışı
 
-| Branch | Sorumluluk |
-| --- | --- |
-| main | Entegre, çalışan sürüm |
-| feature/mvp-pipeline | İlk uçtan uca çalışan sürüm (arka uç + arayüz) |
-| feature/frontend | Arayüz ve 3D görüntüleme |
-| feature/reconstruction | Yapay zekâ ve 3D geometri |
-| feature/deformation | Burun deformasyon araçları |
-| feature/backend | API, fotoğraf analizi, doku ve GLB |
-
-Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e birleştirilir.
+`main` entegre ve çalışan sürümdür. Değişiklikler kısa ömürlü dallarda yapılıp main'e birleştirilir.
 
 ## Veri güvenliği
 

@@ -268,9 +268,17 @@ function goView(id) {
 function buildTools() {
   const box = $("#tools");
   box.innerHTML = "";
+  let extraHead = false;
   for (const t of meta.tools) {
     values[t.id] = 0;
-    const step = t.unit === "°" ? 0.5 : 0.1;
+    if (t.level === "ek" && !extraHead) {
+      extraHead = true;
+      const h = document.createElement("div");
+      h.className = "tool-group";
+      h.textContent = "Ek araçlar";
+      box.appendChild(h);
+    }
+    const step = t.unit === "°" ? 0.5 : t.unit === "%" ? 1 : 0.1;
     const el = document.createElement("div");
     el.className = "tool";
     el.innerHTML = `<div class="tool-head"><span>${t.name}</span><span class="tool-val"></span></div>

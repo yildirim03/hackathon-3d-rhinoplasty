@@ -155,6 +155,53 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     add("sirt_genislik", "Burun sırtı genişliği", "mm", -3, 2, "on", "lateral", w,
         mid_x=float(0.5 * (Rt[0] + T[0]) / 1000.0))
 
+    # ---- Ek araçlar (F14) ----
+    # Göz ve dudaktan uzaklık: kök ve kolumella araçları burun maskesi kenarına yakın, korunan bölgeye taşmasın
+    d_eye = cKDTree(P[np.r_[masks["eye_region"], masks["left_eyeball"], masks["right_eyeball"]]]).query(P)[0]
+    d_lip = cKDTree(P[masks["lips"]]).query(P)[0]
+    guard = smoothstep(1.0, 6.0, d_eye) * smoothstep(1.0, 5.0, d_lip)
+
+    # 7) Burun kökü yüksekliği: gözler arasındaki başlangıç noktası öne/arkaya
+    r_root = np.clip(0.22 * L, 7.0, 10.0)
+    w = norm1(face * guard * gauss(np.linalg.norm(P - Rt, axis=1), r_root) * gauss(x_loc, 9.0)
+              * smoothstep(-0.35, -0.05, t) * smoothstep(0.55, 0.25, t))
+    add("kok", "Burun kökü", "mm", -3, 3, "profil", "translate", w, level="ek", dir=[0.0, 0.0, 1.0])
+
+    # 8) Burun uzunluğu: uç kök->uç ekseni boyunca uzar/kısalır, kökte sıfır
+    w = norm1(b * guard * smoothstep(0.05, 0.85, t) * gauss(x_loc, 0.45 * W_alar))
+    add("uzunluk", "Burun uzunluğu", "mm", -5, 5, "profil", "translate", w, level="ek", dir=a.tolist())
+
+    # 9) Delikler arası köprü (kolumella): yandan görünürlüğü için aşağı/yukarı
+    r_col = np.clip(0.14 * L, 4.5, 7.0)
+    below_tip = smoothstep(T[1] + 1.0, T[1] - 3.0, P[:, 1])
+    w = norm1(face * guard * gauss(np.linalg.norm(P - Col, axis=1), r_col) * gauss(x_loc, 4.0) * below_tip)
+    add("kolumella", "Delikler arası köprü", "mm", -3, 3, "profil", "translate", w, level="ek", dir=[0.0, -1.0, 0.0])
+
+    # 10) Kanat açıklığı: burun deliklerinin dışa açılması (kanat lobülü, tabanı değil)
+    w = np.zeros(len(P))
+    for side, c in alar.items():
+        sgn_c = np.sign(c[0] - mid_x_alar)
+        c_lob = c + 0.30 * (T - c)  # kanat tabanından uca doğru kanat lobülü
+        s = np.sign(x_alar) == sgn_c
+        w = np.maximum(w, b * s * gauss(np.linalg.norm(P - c_lob, axis=1), np.clip(0.16 * W_alar, 5.0, 7.5)))
+    w = norm1(w * smoothstep(3.0, 7.0, ax_alar))
+    add("kanat_acikligi", "Kanat açıklığı", "mm", -2, 2, "alt", "lateral", w, level="ek",
+        mid_x=float(mid_x_alar / 1000.0))
+
+    # 11) Eğrilik düzeltme: burun orta hattını yüzün orta hattına çeker (yüzde)
+    lip_x = float(np.asarray(mp_lmk3d[0])[0] * 1000.0) if 0 in mp_lmk3d else float(S[0])
+    face_mid = 0.5 * (float(P[V_GLABELLA][0]) + lip_x)
+    dev = (x_mid - face_mid) * smoothstep(0.0, 0.35, t)  # kökte sıfır, uca doğru tam sapma
+    sgn_dev = 1.0 if float(np.sum(b * dev)) >= 0 else -1.0
+    # öteleme türü: p += w * v * 0.001 * dir; v=100 iken sapma (mm) kadar orta hatta gelsin
+    w = b * np.maximum(sgn_dev * dev, 0.0) / 100.0
+    add("egrilik", "Eğrilik düzeltme", "%", 0, 100, "on", "translate", w, level="ek",
+        dir=[-sgn_dev, 0.0, 0.0], deviation_mm=round(float(np.max(np.abs(dev[is_nose]))), 2))
+
+    # 12) Uç üstü çukurluğu (supratip): + değer çukuru derinleştirir
+    w = norm1(b * window(t, 0.78, 0.20) * gauss(x_loc, 6.0) * smoothstep(-6.0, -1.0, h))
+    add("uc_ustu", "Uç üstü çukurluğu", "mm", -2, 2, "capraz", "translate", w, level="ek", dir=(-nd).tolist())
+
     rhinion = np.asarray(mp_lmk3d[195]) if 195 in mp_lmk3d else (Rt + T) / 2000.0
     keypoints = dict(
         tip=(T / 1000).tolist(),
