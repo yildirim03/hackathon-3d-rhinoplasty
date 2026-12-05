@@ -45,7 +45,7 @@ button.danger { color: var(--danger); }
 .slot-badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--ink); color: #fff; }
 .slot-badge.opt { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
 .slot-body { flex: 1; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: #f8fafa; overflow: hidden; }
-.slot-body img { max-width: 100%; max-height: 220px; object-fit: contain; }
+.slot-body img, .slot-body video { max-width: 100%; max-height: 220px; object-fit: contain; }
 .slot-body svg { width: 90px; height: 90px; opacity: .7; }
 .slot-hint { color: var(--muted); font-size: 13px; }
 .slot-msg { font-size: 13px; line-height: 1.4; }

@@ -15,6 +15,7 @@ from .config import FRONTEND_DIST, RUNS
 from .landmarks import analyze
 
 JOBS: dict = {}
+MAX_VIDEO_BYTES = 300 * 1024 * 1024  # 4K telefon videosu ~5 MB/sn
 GPU_LOCK = threading.Lock()
 
 
@@ -50,8 +51,10 @@ async def create_job(request: Request):
     form = await request.form()
     files = {}
     for k, v in form.items():
-        if hasattr(v, "read") and k in pipeline.REQUIRED + pipeline.OPTIONAL:
+        if hasattr(v, "read") and k in pipeline.REQUIRED + pipeline.OPTIONAL + [pipeline.VIDEO]:
             files[k] = await v.read()
+    if len(files.get(pipeline.VIDEO, b"")) > MAX_VIDEO_BYTES:
+        raise HTTPException(400, "Video çok büyük. 5–10 saniyelik kısa bir video yükleyin.")
     missing = [pipeline.LABELS[k] for k in pipeline.REQUIRED if k not in files]
     if missing:
         raise HTTPException(400, f"Eksik fotoğraf: {', '.join(missing)}")

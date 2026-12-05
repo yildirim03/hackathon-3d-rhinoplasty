@@ -11,6 +11,7 @@ const SLOTS = [
   { id: "left45", title: "Sol çapraz", hint: "Baş sola yaklaşık 45° dönük", req: true, yaw: -45 },
   { id: "right90", title: "Sağ profil", hint: "Baş sağa 90° dönük", req: false, yaw: 90 },
   { id: "left90", title: "Sol profil", hint: "Baş sola 90° dönük", req: false, yaw: -90 },
+  { id: "video", title: "Video", hint: "5–10 sn, baş yavaşça sağa ve sola tam yana döner", req: false, video: true },
 ];
 const files = {};
 const previews = {}; // slot -> önizleme URL'si (yeniden seçilince serbest bırakılır)
@@ -25,16 +26,22 @@ function poseSvg(yaw) {
     <path d="M${50 + ex} 50 L${nx} 64 L${50 + ex} 66" fill="none" stroke="#0f6e73" stroke-width="3" stroke-linejoin="round"/></svg>`;
 }
 
+function videoSvg() {
+  return `<svg viewBox="0 0 100 100"><ellipse cx="50" cy="52" rx="24" ry="31" fill="none" stroke="#0f6e73" stroke-width="3"/>
+    <path d="M18 30 A40 40 0 0 1 82 30" fill="none" stroke="#0f6e73" stroke-width="3"/>
+    <path d="M82 30 l-9 -2 M82 30 l-1 -9 M18 30 l9 -2 M18 30 l1 -9" stroke="#0f6e73" stroke-width="3" stroke-linecap="round"/></svg>`;
+}
+
 function buildSlots() {
   for (const s of SLOTS) {
     const el = document.createElement("label");
     el.className = "slot";
     el.innerHTML = `<div class="slot-head"><span class="slot-title">${s.title}</span>
       <span class="slot-badge ${s.req ? "" : "opt"}">${s.req ? "Zorunlu" : "İsteğe bağlı"}</span></div>
-      <div class="slot-body">${poseSvg(s.yaw)}</div>
+      <div class="slot-body">${s.video ? videoSvg() : poseSvg(s.yaw)}</div>
       <div class="slot-hint">${s.hint}. Tıklayın ya da sürükleyin.</div>
       <div class="slot-msg"></div>
-      <input type="file" accept="image/*" hidden>`;
+      <input type="file" accept="${s.video ? "video/*" : "image/*"}" hidden>`;
     el._id = s.id;
     const input = el.querySelector("input");
     input.addEventListener("change", () => input.files[0] && setFile(s, el, input.files[0]));
@@ -50,9 +57,29 @@ async function setFile(slot, el, file) {
   el.classList.remove("ok", "bad");
   if (previews[slot.id]) URL.revokeObjectURL(previews[slot.id]);
   previews[slot.id] = URL.createObjectURL(file);
-  el.querySelector(".slot-body").innerHTML = `<img src="${previews[slot.id]}" alt="${slot.title}">`;
   delete yaws[slot.id];
   const msg = el.querySelector(".slot-msg");
+  if (slot.video) {
+    // video sunucuda model üretilirken incelenir: profil kareleri buradan seçilir
+    el.querySelector(".slot-body").innerHTML = `<video src="${previews[slot.id]}" muted playsinline></video>`;
+    const v = el.querySelector("video");
+    v.addEventListener("loadedmetadata", () => {
+      if (files[slot.id] !== file) return;
+      const d = v.duration;
+      el._warnings = d > 30 ? ["Video uzun; yalnız ilk 30 saniyesi kullanılır. 5–10 saniye yeterli."] : [];
+      showSlotState(el);
+      if (!el._warnings.length) msg.textContent = `✓ ${fmt(d)} sn · profil kareleri videodan alınır`;
+    });
+    v.addEventListener("error", () => {
+      if (files[slot.id] !== file) return;
+      el._warnings = [];
+      showSlotState(el);
+      msg.textContent = "✓ Video eklendi (önizleme desteklenmiyor, sunucuda incelenecek)";
+    });
+    updateBuildButton();
+    return;
+  }
+  el.querySelector(".slot-body").innerHTML = `<img src="${previews[slot.id]}" alt="${slot.title}">`;
   msg.className = "slot-msg";
   msg.textContent = "Kontrol ediliyor…";
   updateBuildButton();
@@ -254,9 +281,10 @@ function renderInfo() {
   const warns = Object.values(meta.warnings || {}).flat();
   const used = meta.views.filter((v) => v.used !== false);
   const prof = meta.views.filter((v) => v.nose_mm !== undefined)
-    .map((v) => `${v.name === "right90" ? "sağ" : "sol"} profil ${fmt(v.nose_mm, 2)} mm`);
+    .map((v) => `${v.name === "right90" ? "sağ" : "sol"} profil${v.source === "video" ? " (videodan)" : ""} ${fmt(v.nose_mm, 2)} mm`);
   $("#info").innerHTML = `Yüklemeden modele: <b>${fmt(totalSec)} sn</b> (sunucu ${fmt(t.total)} sn)<br>
-    Kullanılan fotoğraf: ${used.length} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
+    Kullanılan: ${used.filter((v) => v.source !== "video").length} fotoğraf${
+      used.some((v) => v.source === "video") ? ` + ${used.filter((v) => v.source === "video").length} video karesi` : ""} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
     ${prof.length ? `Burun profil uyumu (silüet, medyan): ${prof.join(", ")}<br>` : ""}
     ${warns.map((w) => `<span class="warn">⚠ ${w}</span>`).join("<br>")}`;
 }

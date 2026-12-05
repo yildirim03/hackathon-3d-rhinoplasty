@@ -8,7 +8,7 @@ import torch
 
 from .config import RUNS
 from .fit import fit, get_flame, profile_match, silhouette_targets
-from .landmarks import SEG_HAIR, analyze, head_mask, segment
+from .landmarks import SEG_HAIR, analyze, analyze_image, head_mask, segment
 from .texture import bake, export_glb
 from .tools import build_tools
 from .uvmap import load_uv_atlas
@@ -17,8 +17,11 @@ REQUIRED = ["front", "right45", "left45"]
 OPTIONAL = ["right90", "left90"]
 PROFILE_MIN_YAW = 55  # MediaPipe bu açıdan az dönük ölçerse fotoğraf profil sayılmaz
 PROFILE_SKIPPED = "Profil fotoğrafı modele hizalanamadı, bu fotoğraf kullanılmadı (model diğer fotoğraflarla üretildi)."
+VIDEO = "video"
 LABELS = {"front": "Ön", "right45": "Sağ çapraz", "left45": "Sol çapraz",
-          "right90": "Sağ profil", "left90": "Sol profil"}
+          "right90": "Sağ profil", "left90": "Sol profil", VIDEO: "Video"}
+VIDEO_FAILED = "Video okunamadı; model fotoğraflarla üretildi."
+VIDEO_NO_PROFILE = "Videoda profile dönük kare bulunamadı; baş sağa ve sola tam yana dönmeli."
 
 
 def _save_debug(out, names, images, verts, faces, cams, sil):
@@ -66,23 +69,53 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     out = RUNS / run_id
     out.mkdir(parents=True, exist_ok=True)
 
-    progress("Fotoğraflar inceleniyor", 0.05)
     views, images, warnings, names = [], [], {}, []
     prof_imgs, prof_names = [], []
+    # Video: profil fotoğrafı olmayan taraf için videonun ±90° karesi kullanılır
+    vid_frames, video_info = {}, None
+    if files.get(VIDEO) and any(n not in files for n in OPTIONAL):
+        progress("Video inceleniyor", 0.03)
+        t = time.time()
+        try:
+            from .video import profiles_from_video
+
+            vid_frames, video_info = profiles_from_video(files[VIDEO], log=log)
+            if not vid_frames:
+                warnings.setdefault(VIDEO, []).append(VIDEO_NO_PROFILE)
+        except Exception as e:  # noqa: BLE001 — video isteğe bağlı; okunamazsa fotoğraflarla devam
+            log(f"video okunamadı: {type(e).__name__}: {e}")
+            warnings.setdefault(VIDEO, []).append(VIDEO_FAILED)
+        timings["video"] = time.time() - t
+    progress("Fotoğraflar inceleniyor", 0.05)
+    from_video = set()
+
+    def skip_profile(name):
+        if name in from_video:
+            warnings.setdefault(VIDEO, []).append(
+                f"Videodaki {LABELS[name].lower()} karesi modele hizalanamadı, kullanılmadı.")
+        else:
+            warnings.setdefault(name, []).append(PROFILE_SKIPPED)
+
     for name in REQUIRED + OPTIONAL:
-        if name not in files:
+        if name not in files and name in vid_frames:
+            img, lmk, warns, info = analyze_image(vid_frames[name], name)
+            from_video.add(name)
+        elif name not in files:
             if name in REQUIRED:
                 raise ValueError(f"{LABELS[name]} fotoğrafı eksik.")
             continue
-        img, lmk, warns, info = analyze(files[name], name)
-        if warns:
+        else:
+            img, lmk, warns, info = analyze(files[name], name)
+        if warns and name in from_video:
+            log(f"video {name} karesi: {warns}")
+        elif warns:
             warnings[name] = warns
         if name in OPTIONAL:
             # profil: tam profilde yüz noktaları güvenilmez, yalnız silüeti kullanılır. Ama MediaPipe yüzü
             # bulup belirgin biçimde profilden az dönük ölçerse (ör. yanlış yuvaya konmuş çapraz/ön
             # fotoğraf) bu fotoğraf profil değildir.
             if lmk is not None and abs(info.get("yaw", 0)) < PROFILE_MIN_YAW:
-                warnings.setdefault(name, []).append(PROFILE_SKIPPED)
+                skip_profile(name)
                 continue
             prof_imgs.append(img)
             prof_names.append(name)
@@ -94,7 +127,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         names.append(name)
     segs = [segment(im) for im in images]
     prof_segs = [segment(im) for im in prof_imgs]
-    timings["landmarks"] = time.time() - t0
+    timings["landmarks"] = time.time() - t0 - timings.get("video", 0)
     t = time.time()
     fgs = _sam_masks(images, views, segs, log) if use_sam else [None] * len(images)
     prof_fgs = _sam_masks(prof_imgs, [dict(lmk=None, name=n) for n in prof_names], prof_segs, log)         if use_sam and use_silhouette else [None] * len(prof_imgs)
@@ -107,7 +140,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     profiles = []
     for name, img, sg, o in zip(prof_names, prof_imgs, prof_segs, prof_fgs) if use_silhouette else []:
         if o is None:  # yüz noktası olmadan kafa sınırı SAM'siz güvenilir çıkarılamaz
-            warnings.setdefault(name, []).append(PROFILE_SKIPPED)
+            skip_profile(name)
             continue
         profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=silhouette_targets(sg, o),
                              pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
@@ -119,7 +152,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     profile_fit = {}
     for pr in profiles:
         if pr["name"] not in accepted:
-            warnings.setdefault(pr["name"], []).append(PROFILE_SKIPPED)
+            skip_profile(pr["name"])
             continue
         m = profile_match(verts, prof_cams[pr["name"]], pr["targets"])
         if m is not None:
@@ -163,7 +196,9 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         id=run_id,
         views=[dict(name=v["name"], reproj_px=round(v.get("reproj_px", -1), 2),
                     yaw=round(v["info"].get("yaw", 0), 1)) for v in views]
-        + [dict(name=n, used=n in accepted, **profile_fit.get(n, {})) for n in prof_names],
+        + [dict(name=n, used=n in accepted, source=VIDEO if n in from_video else "photo",
+                **profile_fit.get(n, {})) for n in prof_names],
+        video=video_info,
         warnings=warnings,
         timings={k: round(v, 2) for k, v in timings.items()},
         texture_coverage=round(coverage, 3),

@@ -28,6 +28,7 @@ flowchart LR
 | Çok açılı oturtma | FLAME şekil, ifade, çene ve görünüm başına kamera; 105 yüz noktası + kayan yanak/çene konturu | `backend/fit.py` |
 | Burun ince ayarı | Model silüeti ile fotoğraftaki SAM sınırı iki yönlü eşleştirilir (ICP; ters yön burun altı gibi içbükey yerleri yakalar); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
 | Profil (±90°, isteğe bağlı) | Tam profilde yüz noktaları güvenilmediği için yalnız silüet kullanılır: kamera, ön kameranın başın dikey ekseni etrafında 90° döndürülmesiyle başlar, burun ucu silüetin uç noktasına taşınır ve silüete hizalanır (ICP). Hizalama tutmazsa ya da MediaPipe fotoğrafı profilden az dönük ölçerse fotoğraf atlanır. Geometriye 0,3 ağırlıkla katılır, dokuya katılmaz; modelin profil uyumu (mm) bilgi panelinde gösterilir | `backend/fit.py` |
+| Video (5–10 sn, isteğe bağlı) | Profil fotoğrafı yüklenmemiş taraf için videonun ±90° karesi kullanılır. Video GPU'da (NVDEC) çözülür, saniyede 15 karede baş açısı ölçülür; MediaPipe'ın yüzü kaybettiği dizinin ortası ya da açının doyduğu platonun ortası profil anı sayılır, yalnız o kare tam çözünürlükte çıkarılır. Kare profil yolundan (silüet + hizalama + kabul kontrolü) geçer. GPU yoksa yalnız anahtar kareler (~1 sn arayla) çözülür. 4K HEVC 10 sn video ~5 sn. Geliştirme verisinde burun profil silüet hatası yalnız fotoğrafla 1,1–1,3 mm, videoyla 0,6–0,75 mm (aynı kareler üzerinde ölçüldü) | `backend/video.py` |
 | Doku | Fotoğraflar UV atlasına izdüşürülür; görünürlük (z-buffer), açı ağırlığı, segmentasyon maskesi, yüz bölgesinde saç pikseli reddi, görünümler arası renk eşitleme. İki bantlı harmanlama: renk/ışık görünümler arasında yumuşak geçer, ince ayrıntı (kaş, gözenek) en dik bakan görünümden gelir. Görülmeyen bölge saç/ten rengiyle dolar; ada kenarları normalize bulanıklık ve kenar taşırmayla dikişsiz kalır | `backend/texture.py` |
 | UV atlası | FLAME paketinde UV olmadığı için üretilir: yüz + burun + dudak tek parça harita (mean-value gömme + gerilme azaltma, burunda dikiş yok, atlasın ~%84'ü), kalan parçalar xatlas ile sağ şeride paketlenir. Ölçüm: `scripts/uv_stats.py` | `backend/uvmap.py` |
 | Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
@@ -46,7 +47,7 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 - [x] Orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON dosyası dışa aktarma
 - [x] 1 dakikanın altında model üretimi (ölçülen: ~18–20 sn)
 - [x] Profil (±90°) fotoğraflarının silüet için kullanılması
-- [ ] Video girdisi (bonus)
+- [x] Video girdisi (bonus): videodan profil kareleri
 - [ ] Ek 6 burun aracı, ölçüm çizgileri, fark haritası, pafta (bonus)
 
 ### Burun araçları
@@ -150,6 +151,7 @@ Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e 
 | SAM 2.1 hiera-small (Meta) | Keskin kafa/yüz sınırı | Apache 2.0 |
 | PyTorch | Optimizasyon | BSD-3 |
 | xatlas (python-xatlas) | UV atlası | MIT |
+| PyAV (FFmpeg) | Video çözme (NVDEC) | BSD-3; birlikte gelen FFmpeg kütüphaneleri LGPL/GPL |
 | OpenCV, NumPy, SciPy, trimesh, Pillow | Görüntü/geometri işlemleri | Apache 2.0 / BSD / MIT / HPND |
 | FastAPI, Uvicorn | Sunucu | MIT / BSD |
 | three.js, Vite | Arayüz | MIT |

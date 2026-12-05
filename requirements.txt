@@ -9,6 +9,7 @@ mediapipe
 pillow
 trimesh
 xatlas
+av
 fastapi
 uvicorn[standard]
 python-multipart

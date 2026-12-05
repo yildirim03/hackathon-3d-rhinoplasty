@@ -146,7 +146,10 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
 
 
 def analyze(data: bytes, expected: str):
-    img = load_image(data)
+    return analyze_image(load_image(data), expected)
+
+
+def analyze_image(img: np.ndarray, expected: str):
     lmk, M = detect(img)
     warns, info = quality(img, lmk, expected, M)
     return img, lmk, warns, info
