@@ -19,12 +19,41 @@ const previews = {}; // slot -> önizleme URL'si (yeniden seçilince serbest bı
 const yaws = {}; // slot -> MediaPipe yaw (derece); çapraz/profil yön tutarlılığı için
 
 function poseSvg(yaw) {
-  // basit kafa çizimi; burun yönü açıyı gösterir
-  const nx = 50 + Math.sin((yaw * Math.PI) / 180) * 26;
-  const ex = Math.sin((yaw * Math.PI) / 180) * 12;
-  return `<svg viewBox="0 0 100 100"><ellipse cx="50" cy="52" rx="28" ry="36" fill="none" stroke="#0f6e73" stroke-width="3"/>
-    <circle cx="${40 + ex}" cy="44" r="2.5" fill="#0f6e73"/><circle cx="${60 + ex}" cy="44" r="2.5" fill="#0f6e73" opacity="${Math.abs(yaw) > 60 ? 0 : 1}"/>
-    <path d="M${50 + ex} 50 L${nx} 64 L${50 + ex} 66" fill="none" stroke="#0f6e73" stroke-width="3" stroke-linejoin="round"/></svg>`;
+  // Büst çizimi: yüz özellikleri ve kulak açıya göre kayar, ok dönüş yönünü gösterir
+  const r = (yaw * Math.PI) / 180, sn = Math.sin(r), cs = Math.cos(r);
+  const f = (v) => v.toFixed(1);
+  const cx = 80, fx = cx + sn * 17;
+  const eyeL = fx - 9 * cs, eyeR = fx + 9 * cs;
+  const far = Math.abs(yaw) >= 80;
+  const nearEye = sn >= 0 ? eyeR : eyeL, farEye = sn >= 0 ? eyeL : eyeR;
+  const tipX = cx + sn * 27;
+  const mw = Math.max(3, 7 * cs);
+  const ears = Math.abs(sn) < 0.3
+    ? [cx - 25, cx + 25]
+    : [cx - sn * 19];
+  let arrow = "";
+  if (yaw !== 0) {
+    const a0 = -0.15 * Math.sign(yaw), a1 = r * 0.75;
+    const p = (a) => `${f(cx + 44 * Math.sin(a))} ${f(64 - 44 * Math.cos(a))}`;
+    const ah = r * 0.75, hx = cx + 44 * Math.sin(ah), hy = 64 - 44 * Math.cos(ah);
+    const tx = Math.cos(ah) * Math.sign(yaw), ty = Math.sin(ah) * Math.sign(yaw); // teğet
+    arrow = `<path class="ps-arrow" d="M${p(a0)} A44 44 0 0 ${yaw > 0 ? 1 : 0} ${p(a1)}"/>
+      <path class="ps-arrow-head" d="M${f(hx + tx * 6)} ${f(hy + ty * 6)} L${f(hx - ty * 4)} ${f(hy + tx * 4)} L${f(hx + ty * 4)} ${f(hy - tx * 4)} Z"/>`;
+  }
+  return `<svg class="pose" viewBox="0 0 160 140" aria-hidden="true">
+    <path class="ps-body" d="M28 140 Q30 106 80 101 Q130 106 132 140 Z"/>
+    <rect class="ps-body" x="70" y="86" width="20" height="20" rx="6"/>
+    ${ears.length === 2 ? ears.map((x) => `<ellipse class="ps-skin" cx="${f(x)}" cy="64" rx="5" ry="8"/>`).join("") : ""}
+    <ellipse class="ps-skin" cx="${cx}" cy="62" rx="${f(25 - Math.abs(sn) * 1.5)}" ry="31"/>
+    ${ears.length === 1 ? `<ellipse class="ps-skin" cx="${f(ears[0])}" cy="64" rx="${f(3 + 2.5 * Math.abs(sn))}" ry="8"/><path class="ps-line" d="M${f(ears[0] + sn * 1)} 60 q${f(-sn * 2)} 4 0 8"/>` : ""}
+    <path class="ps-hair" d="M${f(54 - sn * 3)} 58 Q${f(52 - sn * 3)} 29 80 29 Q${f(108 - sn * 3)} 29 ${f(106 - sn * 3)} 58 Q${f(100 - sn * 6)} 40 ${f(80 - sn * 6)} 39 Q${f(62 - sn * 6)} 40 ${f(54 - sn * 3)} 58 Z"/>
+    <path class="ps-line" d="M${f(nearEye - 4)} 53.5 h8"/>
+    <circle class="ps-eye" cx="${f(nearEye)}" cy="58" r="2.1"/>
+    ${far ? "" : `<path class="ps-line" d="M${f(farEye - 4 * cs)} 53.5 h${f(8 * cs)}"/><circle class="ps-eye" cx="${f(farEye)}" cy="58" r="${f(2.1 * Math.max(cs, 0.5))}"/>`}
+    <path class="ps-line" d="M${f(fx)} 59 L${f(tipX)} 72.5 L${f(fx + sn * 3)} 74.5"/>
+    <path class="ps-line" d="M${f(fx + sn * 3 - mw)} 82 Q${f(fx + sn * 3)} 84 ${f(fx + sn * 3 + mw)} 82"/>
+    ${arrow}
+  </svg>`;
 }
 
 function buildSlots() {
@@ -33,7 +62,7 @@ function buildSlots() {
     el.className = "slot";
     el.innerHTML = `<div class="slot-head"><span class="slot-title">${s.title}</span>
       <span class="slot-badge ${s.req ? "" : "opt"}">${s.req ? "Zorunlu" : "İsteğe bağlı"}</span></div>
-      <div class="slot-body">${poseSvg(s.yaw)}</div>
+      <div class="slot-body" data-yaw="${s.yaw === 0 ? "0°" : `${Math.abs(s.yaw)}° ${s.yaw > 0 ? "sağ" : "sol"}`}">${poseSvg(s.yaw)}</div>
       <div class="slot-hint">${s.hint}. Tıklayın ya da sürükleyin.</div>
       <div class="slot-msg"></div>
       <input type="file" accept="image/*" hidden>`;
@@ -286,7 +315,16 @@ function buildTools() {
       <div class="tool-range"><span>${t.min} ${t.unit}</span><span>${t.max > 0 ? "+" : ""}${t.max} ${t.unit}</span></div>`;
     const input = el.querySelector("input");
     const val = el.querySelector(".tool-val");
-    const show = () => (val.textContent = `${values[t.id] > 0 ? "+" : ""}${fmt(values[t.id])} ${t.unit}`);
+    const pct = (x) => `${((x - t.min) / (t.max - t.min)) * 100}%`;
+    const z = Math.min(Math.max(0, t.min), t.max);
+    input.style.setProperty("--z", pct(z));
+    const show = () => {
+      const v = values[t.id];
+      val.textContent = `${v > 0 ? "+" : ""}${fmt(v)} ${t.unit}`;
+      input.style.setProperty("--a", pct(Math.min(v, z)));
+      input.style.setProperty("--b", pct(Math.max(v, z)));
+      el.classList.toggle("changed", v !== 0);
+    };
     show();
     const focus = () => {
       document.querySelectorAll(".tool").forEach((x) => x.classList.toggle("active", x === el));
@@ -410,7 +448,7 @@ $("#btn-diff").addEventListener("click", () => {
   $("#diff-legend").classList.toggle("hidden", !showDiff);
   viewer.setDiffMap(showDiff);
 });
-let studioDark = true;
+let studioDark = false;
 $("#btn-studio").addEventListener("click", () => {
   studioDark = !studioDark;
   $("#canvas-wrap").classList.toggle("studio-dark", studioDark);

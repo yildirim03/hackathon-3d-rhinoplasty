@@ -43,7 +43,7 @@ export class Viewer {
     this.controls.minDistance = 0.2;
     this.controls.maxDistance = 1.5;
     this.mode = "after";
-    this.studioTheme = "dark";
+    this.studioTheme = "light";
     this.appearance = createSkinAppearance(this.renderer, this.scene, canvas.parentElement, (id) => this.setSkinPreset(id));
     this.hemiLight = this.appearance.lights.hemi;
     this.headlight = this.appearance.lights.key;
@@ -391,7 +391,7 @@ export class Viewer {
     r.setPixelRatio(1);
     r.setSize(w, h, false);
     r.setViewport(0, 0, w, h);
-    r.setClearColor(this.studioTheme === "dark" ? 0x18212b : 0xf4f6f7, 1);
+    r.setClearColor(this.studioTheme === "dark" ? 0x1d1e20 : 0xefeee9, 1);
 
     this.before.visible = true; this.after.visible = false;
     r.clear();
