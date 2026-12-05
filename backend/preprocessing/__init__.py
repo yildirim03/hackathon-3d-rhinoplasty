@@ -38,6 +38,8 @@ LOW_LIGHT_THRESHOLD = 70.0   # ortalama parlaklık (0-255)
 VIDEO_MAX_FRAMES = 60
 VIDEO_MAX_SIDE = 960
 VIDEO_PICK_MIN, VIDEO_PICK_MAX = 8, 15
+VIDEO_MAX_WALK = 9000          # en fazla taranacak kare (~5 dk @30fps); uzun/bozuk videoya karşı
+VIDEO_TIME_BUDGET_S = 8.0      # video analizi için sert süre sınırı
 
 # Poz -> ideal yaw (derece)
 _IDEAL = {"front": 0.0, "right45": 45.0, "left45": -45.0, "right90": 90.0, "left90": -90.0}
@@ -230,7 +232,8 @@ def analyze(images: list[tuple[str, bytes]], video: tuple[str, bytes] | None = N
 # ---------------------------------------------------------------- video
 def _analyze_video(lm, video: tuple[str, bytes], warnings: list[Warning_]) -> list[View]:
     vname, data = video
-    suffix = Path(vname).suffix or ".mp4"
+    ext = Path(vname).suffix.lower()
+    suffix = ext if ext in {".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v"} else ".mp4"
     fd, path = tempfile.mkstemp(suffix=suffix)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -242,10 +245,12 @@ def _analyze_video(lm, video: tuple[str, bytes], warnings: list[Warning_]) -> li
             warnings.append(Warning_("unreadable", "Video açılamadı.", vname))
             return []
         targets = set(np.linspace(0, n - 1, min(VIDEO_MAX_FRAMES, n)).astype(int).tolist())
+        # Bellek: en fazla VIDEO_MAX_FRAMES kare, her biri <= 960 px tutulur (~90 MB üst sınır).
         cands = []  # (yaw, pitch, sharp, idx, rgb, landmarks)
         i = 0
-        last = max(targets)
-        while i <= last:
+        last = min(max(targets), VIDEO_MAX_WALK)
+        deadline = time.perf_counter() + VIDEO_TIME_BUDGET_S
+        while i <= last and time.perf_counter() < deadline:
             if i in targets:
                 ok, bgr = cap.read()
                 if not ok:
