@@ -21,6 +21,8 @@ FILES = [
      MODELS / "face_landmarker.task", False),
     ("https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite",
      MODELS / "selfie_multiclass_256x256.tflite", False),
+    ("https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt",
+     MODELS / "sam2.1_hiera_small.pt", False),
     ("https://files.is.tue.mpg.de/tbolkart/FLAME/FLAME_masks.zip", FLAME / "FLAME_masks.pkl", True),
     ("https://files.is.tue.mpg.de/tbolkart/FLAME/mediapipe_landmark_embedding.zip",
      FLAME / "mediapipe_landmark_embedding.npz", True),

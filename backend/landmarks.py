@@ -63,9 +63,15 @@ def segment(img: np.ndarray, work_side: int = 1024) -> np.ndarray:
     return cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST) if s < 1 else m.copy()
 
 
-def head_mask(seg: np.ndarray, erode_px: int = 4) -> np.ndarray:
-    """Dokuya girebilecek pikseller: saç + ten (arka plan ve kıyafet hariç), kenardan biraz içeride."""
-    ok = np.isin(seg, (SEG_HAIR, SEG_BODY, SEG_FACE)).astype(np.uint8)
+def head_mask(seg: np.ndarray, erode_px: int = 4, fg: np.ndarray | None = None) -> np.ndarray:
+    """Dokuya girebilecek pikseller: saç + ten (arka plan ve kıyafet hariç), kenardan biraz içeride.
+    fg (SAM ön planı) verilirse arka planla sınır ondan alınır."""
+    ok = np.isin(seg, (SEG_HAIR, SEG_BODY, SEG_FACE))
+    if fg is not None:
+        # SAM yalnız tenin arka planla sınırını keskinleştirir; saçı bazen dışarıda bıraktığı için
+        # saç pikselleri MediaPipe'a göre kalır
+        ok &= fg | (seg == SEG_HAIR)
+    ok = ok.astype(np.uint8)
     if erode_px > 0:
         ok = cv2.erode(ok, np.ones((2 * erode_px + 1, 2 * erode_px + 1), np.uint8))
     return ok.astype(bool)

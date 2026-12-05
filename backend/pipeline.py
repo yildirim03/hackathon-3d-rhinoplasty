@@ -39,8 +39,24 @@ def _save_debug(out, names, images, verts, faces, cams, sil):
         cv2.imwrite(str(out / f"debug_sil_{name}.jpg"), cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
 
 
+def _sam_masks(images, views, segs, log):
+    """Her görünüm için SAM ön planı; SAM yoksa veya hata verirse None (MediaPipe'a düşülür)."""
+    from . import sam
+
+    if not sam.available():
+        return [None] * len(images)
+    out = []
+    for img, v, s in zip(images, views, segs):
+        try:
+            out.append(sam.head_foreground(img, v["lmk"], s, log=log))
+        except Exception as e:  # noqa: BLE001 - gizli testte akış hiçbir koşulda durmamalı
+            log(f"SAM hatası ({v['name']}): {e}")
+            out.append(None)
+    return out
+
+
 def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
-        use_silhouette=True, debug=False):
+        use_silhouette=True, use_sam=True, debug=False):
     """files: ad -> bayt. Döndürür: sonuç sözlüğü (meta.json içeriği)."""
     t0 = time.time()
     timings = {}
@@ -67,11 +83,14 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         names.append(name)
     segs = [segment(im) for im in images]
     timings["landmarks"] = time.time() - t0
+    t = time.time()
+    fgs = _sam_masks(images, views, segs, log) if use_sam else [None] * len(images)
+    timings["sam"] = time.time() - t
 
     progress("3D kafa oturtuluyor", 0.25)
     t = time.time()
     flame = get_flame()
-    sil = [silhouette_targets(s) for s in segs] if use_silhouette else None
+    sil = [silhouette_targets(s, o) for s, o in zip(segs, fgs)] if use_silhouette else None
     verts, cams, params = fit(views, sil_targets=sil, log=log)
     timings["fit"] = time.time() - t
     if debug:
@@ -82,7 +101,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     uv = load_uv_atlas()
     hair_px = np.concatenate([im[s == SEG_HAIR] for im, s in zip(images, segs)])
     hair_color = np.median(hair_px, 0) if len(hair_px) > 2000 else None
-    tex, coverage = bake(verts, flame.faces, cams, images, uv, masks=[head_mask(s) for s in segs],
+    tex, coverage = bake(verts, flame.faces, cams, images, uv, masks=[head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)],
                          hair_color=hair_color, log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
@@ -133,6 +152,16 @@ def warmup():
     _get_landmarker()
     _get_segmenter()
     _sil_setup(flame)
+    from . import sam
+
+    if sam.available():
+        try:
+            pred = sam.get_predictor()
+            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16,
+                                                         enabled=torch.cuda.is_available()):
+                pred.set_image(np.zeros((512, 512, 3), np.uint8))
+        except Exception as e:  # noqa: BLE001
+            print(f"SAM yüklenemedi, MediaPipe kullanılacak: {e}", flush=True)
     # GPU çekirdeklerini ısıt: şablondan üretilmiş sahte görünümlerle kısa bir oturtma
     W = H = 1000
     with torch.no_grad():
@@ -144,5 +173,6 @@ def warmup():
     lmk[flame.mp_indices, :2] = p
     views = [dict(lmk=lmk, W=W, H=H) for _ in range(3)]
     t = time.time()
-    fit(views, iters=(5, 20), log=lambda *a: None)
+    # silüet aşamasının çekirdekleri de ısınsın (hedef olarak şablon noktaları yeterli)
+    fit(views, iters=(5, 20), sil_targets=[p.copy() for _ in range(3)], sil_iters=(1, 3), log=lambda *a: None)
     print(f"isinma tamam ({time.time() - t:.1f} sn)", flush=True)

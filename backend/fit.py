@@ -168,6 +168,7 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
 SIL_RASTER_SIDE = 640
 SIL_FACE_WEIGHT = 0.5  # burun dışı (yanak/çene) silüet ağırlığı
 NOSE_RING_MM = 10.0
+REV_MIN_W = 1.0  # ters eşleşme yalnız burun ve yakın halkasında (tüm yüze açmak burnu kötüleştirdi)
 
 
 def _sil_setup(flame):
@@ -206,13 +207,17 @@ def _sil_setup(flame):
                                  np.concatenate([e[:, 1], np.arange(V)])]), device=dev)
     val = torch.tensor(np.concatenate([-1.0 / deg[e[:, 0]], np.ones(V, np.float32)]), dtype=torch.float32, device=dev)
     lap = torch.sparse_coo_tensor(idx, val, (V, V)).coalesce()
-    flame._sil = dict(allowed_f=allowed_f, nose_f=nose_f, sel=torch.tensor(sel, device=dev),
+    # silüet ağırlığı: burunda 3, 10 mm halkada (burun altı, üst dudak, yanak geçişi) yumuşakça
+    # SIL_FACE_WEIGHT'e iner; burun altı girintisi de burun kadar önemli
+    fw = np.where(nose_f, 1.0, wv[faces].max(1))
+    sil_w = (SIL_FACE_WEIGHT + (3.0 - SIL_FACE_WEIGHT) * fw).astype(np.float32)
+    flame._sil = dict(allowed_f=allowed_f, nose_f=sil_w, sel=torch.tensor(sel, device=dev),
                       wsel=torch.tensor(wv[sel], dtype=torch.float32, device=dev), lap=lap,
                       faces_t=torch.tensor(faces, device=dev))
     return flame._sil
 
 
-def _model_silhouette(verts_np, faces, cam: "Camera", allowed_f, nose_f):
+def _model_silhouette(verts_np, faces, cam: "Camera", allowed_f, face_w):
     """Modelin dış silüet pikselleri: (üçgen, barisentrik, ağırlık)."""
     from .raster import rasterize
 
@@ -226,7 +231,7 @@ def _model_silhouette(verts_np, faces, cam: "Camera", allowed_f, nose_f):
     f = fid[ys, xs]
     ok = allowed_f[f]
     f, b = f[ok], bary[ys[ok], xs[ok]]
-    w = np.where(nose_f[f], 3.0, SIL_FACE_WEIGHT)
+    w = face_w[f]
     return f, b, w
 
 
@@ -273,10 +278,21 @@ def _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tve
             if ok.sum() < 10:
                 corr.append(None)
                 continue
-            n_pairs += int(ok.sum())
-            corr.append((torch.tensor(f[ok], device=dev), torch.tensor(b[ok], dtype=torch.float32, device=dev),
-                         torch.tensor(sil_targets[i][j[ok]], dtype=torch.float32, device=dev),
-                         torch.tensor(w[ok], dtype=torch.float32, device=dev)))
+            fi, bi, ti, wi = f[ok], b[ok], sil_targets[i][j[ok]], w[ok]
+            # ters yön: burun çevresindeki her hedef pikseli en yakın model silüet noktasını çeker.
+            # Tek yönlü eşleşme içbükey yerleri (burun altı girintisi) atlar; bu onları doldurur.
+            dist2, k = cKDTree(px).query(sil_targets[i])
+            rev = (dist2 < 0.08 * scales[i]) & (w[k] > REV_MIN_W)
+            if rev.any():
+                k = k[rev]
+                fi = np.concatenate([fi, f[k]])
+                bi = np.concatenate([bi, b[k]])
+                ti = np.concatenate([ti, sil_targets[i][rev]])
+                wi = np.concatenate([wi, w[k]])
+            n_pairs += len(fi)
+            corr.append((torch.tensor(fi, device=dev), torch.tensor(bi, dtype=torch.float32, device=dev),
+                         torch.tensor(ti, dtype=torch.float32, device=dev),
+                         torch.tensor(wi, dtype=torch.float32, device=dev)))
         # 2) optimizasyon
         for _ in range(sil_iters[1]):
             opt.zero_grad()
@@ -303,13 +319,29 @@ def _silhouette_stage(flame, views, sil_targets, shape, expr, jaw_vec, rvec, tve
     return lambda: offsets().detach()
 
 
-def silhouette_targets(seg: np.ndarray):
-    """Segmentasyondan ten(yüz/vücut) ile arka plan arasındaki sınır pikselleri (N,2) x,y."""
-    from .landmarks import SEG_BODY, SEG_FACE
+def silhouette_targets(seg: np.ndarray, sam_out=None):
+    """Ten (yüz/vücut) ile arka plan arasındaki sınır pikselleri (N,2) x,y.
+
+    sam_out = (fg, inner) verilirse sınır SAM ön planının kenarıdır: kişinin kendi saçı ve giysisi
+    SAM maskesinin içinde kaldığından kenar yalnız kişi-arka plan sınırıdır; MediaPipe yalnız
+    tene yakın kısmı seçmek için kullanılır. Böylece arkadaki koyu giysi gibi "arka plan" sayılmayan
+    yerlerin önündeki yüz kenarı da hedefe girer.
+    """
+    from .landmarks import SEG_BODY, SEG_FACE, SEG_HAIR
 
     skin = np.isin(seg, (SEG_BODY, SEG_FACE)).astype(np.uint8)
-    bg = (seg == 0).astype(np.uint8)
-    edge = (skin > 0) & (cv2.dilate(bg, np.ones((3, 3), np.uint8)) > 0)
+    if sam_out is None:
+        bg = (seg == 0).astype(np.uint8)
+        edge = (skin > 0) & (cv2.dilate(bg, np.ones((3, 3), np.uint8)) > 0)
+    else:
+        fg, inner = sam_out
+        m = fg.astype(np.uint8)
+        k = max(3, round(0.004 * max(seg.shape)) * 2 + 1)
+        edge = (m > 0) & (cv2.erode(m, np.ones((3, 3), np.uint8)) == 0)
+        edge &= inner & (cv2.dilate(skin, np.ones((k, k), np.uint8)) > 0)
+        # dışı saç olan kenar (SAM saçı dışarıda bıraktıysa saç çizgisi) silüet değildir
+        hair_out = ((seg == SEG_HAIR) & (m == 0)).astype(np.uint8)
+        edge &= cv2.dilate(hair_out, np.ones((5, 5), np.uint8)) == 0
     ys, xs = np.nonzero(edge)
     return np.stack([xs, ys], 1).astype(np.float64) + 0.5
 

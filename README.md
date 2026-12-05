@@ -13,7 +13,7 @@ Marmara Bölgesi Yapay Zekâ Hackathonu | 5–6 Aralık 2026 | Sakarya Üniversi
 ```mermaid
 flowchart LR
     A[Vite + Three.js] -->|3 fotoğraf| B[FastAPI]
-    B --> C[MediaPipe yüz noktaları + segmentasyon]
+    B --> C[MediaPipe yüz noktaları + segmentasyon + SAM 2.1 kafa sınırı]
     C --> D[Çok açılı FLAME oturtma]
     D --> E[Silüetle burun ince ayarı]
     E --> F[UV doku + GLB]
@@ -24,14 +24,15 @@ flowchart LR
 | --- | --- | --- |
 | Kalite kontrolü | Yüz var mı, bulanıklık, ışık, yüz büyüklüğü, baş açısı (yaw); teknik olmayan uyarılar | `backend/landmarks.py` |
 | Segmentasyon | MediaPipe selfie multiclass: saç / ten / kıyafet / arka plan | `backend/landmarks.py` |
+| Keskin kafa sınırı | SAM 2.1 small: kafa çevresinden kırpılmış görüntüde yüz noktalarıyla işaretlenir; burun kenarı MediaPipe'ın 256 px maskesinden daha hassas, arkadaki koyu giysi önündeki yüz kenarı da ayrılır (~0,7 sn) | `backend/sam.py` |
 | Çok açılı oturtma | FLAME şekil, ifade, çene ve görünüm başına kamera; 105 yüz noktası + kayan yanak/çene konturu | `backend/fit.py` |
-| Burun ince ayarı | Model silüeti ile fotoğraftaki ten/arka plan sınırı eşleştirilir (ICP); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
+| Burun ince ayarı | Model silüeti ile fotoğraftaki SAM sınırı iki yönlü eşleştirilir (ICP; ters yön burun altı gibi içbükey yerleri yakalar); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
 | Doku | Fotoğraflar UV atlasına izdüşürülür; görünürlük (z-buffer), açı ağırlığı, segmentasyon maskesi, görünümler arası renk eşitleme; görülmeyen bölge saç/ten rengiyle dolar | `backend/texture.py` |
 | UV atlası | FLAME paketinde UV olmadığı için xatlas ile üretilir (yüz bölgesine daha yüksek çözünürlük) | `backend/uvmap.py` |
 | Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
 | Arayüz | Yükleme + kontrol, süre sayacı, 6 standart görünüm, araca göre kamera, geri al/sıfırla, yan yana ve perde karşılaştırma, GLB/JSON dışa aktarma | `frontend/` |
 
-Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre ~17 sn'dir (sıcak sunucu).
+Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun düzenleme tamamen tarayıcıda yapılır. Gerçek fotoğraflarla yüklemeden düzenlenebilir modele süre ~18–20 sn'dir (sıcak sunucu).
 
 ## MVP durumu
 
@@ -42,7 +43,7 @@ Model üretimi GPU'da (RTX 4070 Laptop, 8 GB) yerel olarak çalışır; burun d�
 - [x] Araca göre kamera açısı, geri alma ve sıfırlama
 - [x] Yan yana ve perde tipi öncesi/sonrası karşılaştırma
 - [x] Orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON dosyası dışa aktarma
-- [x] 1 dakikanın altında model üretimi (ölçülen: ~17 sn)
+- [x] 1 dakikanın altında model üretimi (ölçülen: ~18–20 sn)
 - [ ] Profil (±90°) fotoğraflarının silüet için kullanılması
 - [ ] Video girdisi (bonus)
 - [ ] Ek 6 burun aracı, ölçüm çizgileri, fark haritası, pafta (bonus)
@@ -73,6 +74,7 @@ backend/            FastAPI sunucusu ve rekonstrüksiyon akışı
   uvmap.py          UV atlası
   raster.py         numpy rasterleştirici
   tools.py          burun aracı ağırlıkları
+  sam.py            SAM 2.1 ile keskin kafa sınırı
 frontend/           Vite + Three.js arayüzü
 scripts/            kurulum, test ve hata ayıklama betikleri
 assets/             (git dışı) FLAME, MediaPipe modelleri, önbellek
@@ -85,7 +87,8 @@ Gereken: Python 3.12, Node.js 20+, NVIDIA GPU + güncel sürücü (CPU'da da ça
 ```powershell
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe torch torchvision --index-url https://download.pytorch.org/whl/cu124
-uv pip install --python .venv\Scripts\python.exe -r requirements.txt xatlas
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+$env:SAM2_BUILD_CUDA = "0"; uv pip install --python .venv\Scripts\python.exe --no-deps git+https://github.com/facebookresearch/sam2.git
 ```
 
 FLAME 2023 Open kayıt gerektirir: https://flame.is.tue.mpg.de → Downloads → "FLAME 2023 Open" paketindeki `flame2023_Open.pkl` dosyasını `assets/flame/` altına koyun. Ardından diğer modeller:
@@ -106,7 +109,7 @@ cd frontend; npm install; npm run dev
 
 Tarayıcıda http://localhost:5173 açılır. Tek sunucu için `npm run build` yapılırsa FastAPI `frontend/dist` klasörünü de sunar (http://localhost:8000).
 
-Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] [--debug]` (klasörde `front.jpg`, `right45.jpg`, `left45.jpg`). `--debug` silüet bindirmelerini `runs/<id>/` altına yazar.
+Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] [--debug]` (klasörde `front.jpg`, `right45.jpg`, `left45.jpg`). `--debug` silüet bindirmelerini `runs/<id>/` altına yazar, `--nosam` SAM'i kapatır. `scripts/sil_eval.py <klasör> <run_id>...` çalıştırmaların burun silüet hatasını (px) karşılaştırır.
 
 ## Ekip ve Git çalışma akışı
 
@@ -136,6 +139,7 @@ Her üye kendi branch'inde çalışır. Değişiklikler pull request ile main'e 
 | FLAME vertex masks, MediaPipe landmark embedding | Bölge maskeleri, yüz noktası eşlemesi | MPI FLAME sitesi (herkese açık indirme) |
 | MediaPipe Face Landmarker | 478 yüz noktası, baş pozu | Apache 2.0 |
 | MediaPipe Selfie Multiclass Segmenter | Saç/ten/arka plan maskesi | Apache 2.0 |
+| SAM 2.1 hiera-small (Meta) | Keskin kafa/yüz sınırı | Apache 2.0 |
 | PyTorch | Optimizasyon | BSD-3 |
 | xatlas (python-xatlas) | UV atlası | MIT |
 | OpenCV, NumPy, SciPy, trimesh, Pillow | Görüntü/geometri işlemleri | Apache 2.0 / BSD / MIT / HPND |

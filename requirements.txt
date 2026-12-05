@@ -1,5 +1,7 @@
 # PyTorch (CUDA 12.4) ayrı kurulur:
 #   uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# SAM 2 (CUDA eklentisi olmadan) ayrı kurulur:
+#   set SAM2_BUILD_CUDA=0 && uv pip install --no-deps git+https://github.com/facebookresearch/sam2.git
 numpy
 scipy
 opencv-python
@@ -10,3 +12,6 @@ xatlas
 fastapi
 uvicorn[standard]
 python-multipart
+hydra-core
+iopath
+tqdm
