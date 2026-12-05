@@ -181,6 +181,18 @@ function stopTimer() {
 }
 
 // ---------- Model üretimi ----------
+async function safeJson(res) {
+  const text = await res.text();
+  if (!text) {
+    throw new Error("Backend sunucusuna ulaşılamadı (:8000 kapalı olabilir). Lütfen arka uç sunucusunun çalıştığını kontrol edin.");
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(res.ok ? "Sunucudan geçersiz yanıt alındı." : "Backend sunucusuna ulaşılamadı (:8000 kapalı olabilir).");
+  }
+}
+
 let runId = null, meta = null, totalSec = 0;
 $("#btn-build").addEventListener("click", async () => {
   $("#btn-build").disabled = true;
@@ -192,11 +204,14 @@ $("#btn-build").addEventListener("click", async () => {
     for (const [k, f] of Object.entries(files)) fd.append(k, f);
     if (videoFile) fd.append("video", videoFile);
     const res = await fetch("/api/jobs", { method: "POST", body: fd });
-    if (!res.ok) throw new Error((await res.json()).detail || "Gönderim başarısız");
-    const { id } = await res.json();
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data.detail || "Gönderim başarısız");
+    const { id } = data;
     for (;;) {
       await new Promise((r) => setTimeout(r, 300));
-      const j = await (await fetch(`/api/jobs/${id}`)).json();
+      const jRes = await fetch(`/api/jobs/${id}`);
+      const j = await safeJson(jRes);
+      if (!jRes.ok) throw new Error(j.detail || "İş durumu okunamadı");
       $("#progress-fill").style.width = `${Math.round(j.frac * 100)}%`;
       $("#progress-stage").textContent = j.stage;
       $("#progress-time").textContent = `${fmt(j.elapsed)} sn`;
@@ -204,7 +219,7 @@ $("#btn-build").addEventListener("click", async () => {
       if (j.done) break;
     }
     runId = id;
-    meta = await (await fetch(`/api/runs/${id}/meta.json`)).json();
+    meta = await safeJson(await fetch(`/api/runs/${id}/meta.json`));
     await openEditor();
     totalSec = stopTimer();
     renderInfo();
@@ -374,6 +389,14 @@ $("#btn-diff").addEventListener("click", () => {
   $("#btn-diff").classList.toggle("on", showDiff);
   $("#diff-legend").classList.toggle("hidden", !showDiff);
   viewer.setDiffMap(showDiff);
+});
+let studioDark = true;
+$("#btn-studio").addEventListener("click", () => {
+  studioDark = !studioDark;
+  $("#canvas-wrap").classList.toggle("studio-dark", studioDark);
+  $("#btn-studio").classList.toggle("on", studioDark);
+  $("#btn-studio").textContent = studioDark ? "Stüdyo: Koyu" : "Stüdyo: Açık";
+  viewer.setStudioTheme(studioDark ? "dark" : "light");
 });
 window.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !$("#editor-screen").classList.contains("hidden")) {
