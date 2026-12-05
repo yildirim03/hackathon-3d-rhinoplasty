@@ -8,7 +8,7 @@ import torch
 
 from .config import RUNS
 from .fit import fit, get_flame, profile_match, silhouette_targets
-from .landmarks import SEG_HAIR, analyze, analyze_image, head_mask, segment
+from .landmarks import SEG_HAIR, analyze, head_mask, segment
 from .texture import bake, export_glb
 from .tools import build_tools
 from .uvmap import load_uv_atlas
@@ -21,7 +21,6 @@ VIDEO = "video"
 LABELS = {"front": "Ön", "right45": "Sağ çapraz", "left45": "Sol çapraz",
           "right90": "Sağ profil", "left90": "Sol profil", VIDEO: "Video"}
 VIDEO_FAILED = "Video okunamadı; model fotoğraflarla üretildi."
-VIDEO_NO_PROFILE = "Videoda profile dönük kare bulunamadı; baş sağa ve sola tam yana dönmeli."
 
 
 def _save_debug(out, names, images, verts, faces, cams, sil):
@@ -60,6 +59,32 @@ def _sam_masks(images, views, segs, log):
     return out
 
 
+def _orient_video_profiles(files, views, from_video, log):
+    """Videodan gelen profiller autopose kuralıyla adlandırılır (sağa dönüş yaw < 0). Çapraz fotoğraflar
+    elle ters kuralla yüklenmişse (sağ çapraz yaw > 0), profil kendi çaprazıyla aynı yöne bakmalı:
+    video profillerinin yuvaları değiştirilir. Pipeline profili çaprazına göre hizaladığı için önemli."""
+    yaw = {v["name"]: v["info"].get("yaw", 0) for v in views if v["name"] not in from_video}
+    r, l = yaw.get("right45"), yaw.get("left45")
+    flipped = (r is not None and r > 15) or (r is None and l is not None and l < -15)
+    vids = [n for n in OPTIONAL if n in from_video]
+    if not flipped or not vids:
+        return
+    a, b = OPTIONAL
+    if len(vids) == 2:
+        files[a], files[b] = files[b], files[a]
+    else:
+        src = vids[0]
+        dst = b if src == a else a
+        if dst in files:  # karşı yuvada fotoğraf var: yanlış yöndeki video karesi kullanılmaz
+            files.pop(src)
+            from_video.discard(src)
+            return
+        files[dst] = files.pop(src)
+        from_video.discard(src)
+        from_video.add(dst)
+    log("video: çapraz fotoğraflar ters yön kuralıyla yüklenmiş, video profillerinin yuvaları değiştirildi")
+
+
 def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         use_silhouette=True, use_sam=True, debug=False):
     """files: ad -> bayt. Döndürür: sonuç sözlüğü (meta.json içeriği)."""
@@ -69,25 +94,30 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     out = RUNS / run_id
     out.mkdir(parents=True, exist_ok=True)
 
-    views, images, warnings, names = [], [], {}, []
-    prof_imgs, prof_names = [], []
-    # Video: profil fotoğrafı olmayan taraf için videonun ±90° karesi kullanılır
-    vid_frames, video_info = {}, None
-    if files.get(VIDEO) and any(n not in files for n in OPTIONAL):
+    video_info, from_video = None, set()
+    if "video" in files:
         progress("Video inceleniyor", 0.03)
         t = time.time()
+        files = dict(files)
+        vdata, vname = files.pop("video"), files.pop("video_name", "video.mp4")
         try:
-            from .video import profiles_from_video
+            from .video import frames_for_slots
 
-            vid_frames, video_info = profiles_from_video(files[VIDEO], log=log)
-            if not vid_frames:
-                warnings.setdefault(VIDEO, []).append(VIDEO_NO_PROFILE)
-        except Exception as e:  # noqa: BLE001 — video isteğe bağlı; okunamazsa fotoğraflarla devam
-            log(f"video okunamadı: {type(e).__name__}: {e}")
-            warnings.setdefault(VIDEO, []).append(VIDEO_FAILED)
+            got, video_info = frames_for_slots(vdata, have=[k for k in files], name=vname, log=log)
+            files.update(got)
+            from_video = set(got)
+        except Exception as e:  # noqa: BLE001 - video bonus; bozuksa fotoğraflarla devam
+            log(f"video hatası: {e}")
+            video_info = dict(error="Video okunamadı, yalnız fotoğraflar kullanıldı.")
         timings["video"] = time.time() - t
+    files.pop("video_name", None)
+
     progress("Fotoğraflar inceleniyor", 0.05)
-    from_video = set()
+    t_land = time.time()
+    views, images, warnings, names = [], [], {}, []
+    prof_imgs, prof_names = [], []
+    if video_info and video_info.get("error"):
+        warnings[VIDEO] = [VIDEO_FAILED]
 
     def skip_profile(name):
         if name in from_video:
@@ -97,15 +127,13 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
             warnings.setdefault(name, []).append(PROFILE_SKIPPED)
 
     for name in REQUIRED + OPTIONAL:
-        if name not in files and name in vid_frames:
-            img, lmk, warns, info = analyze_image(vid_frames[name], name)
-            from_video.add(name)
-        elif name not in files:
+        if name == OPTIONAL[0]:
+            _orient_video_profiles(files, views, from_video, log)
+        if name not in files:
             if name in REQUIRED:
-                raise ValueError(f"{LABELS[name]} fotoğrafı eksik.")
+                raise ValueError(f"{LABELS[name]} fotoğrafı eksik" + (" ve videoda bu açı bulunamadı." if video_info else "."))
             continue
-        else:
-            img, lmk, warns, info = analyze(files[name], name)
+        img, lmk, warns, info = analyze(files[name], name)
         if warns and name in from_video:
             log(f"video {name} karesi: {warns}")
         elif warns:
@@ -127,7 +155,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         names.append(name)
     segs = [segment(im) for im in images]
     prof_segs = [segment(im) for im in prof_imgs]
-    timings["landmarks"] = time.time() - t0 - timings.get("video", 0)
+    timings["landmarks"] = time.time() - t_land
     t = time.time()
     fgs = _sam_masks(images, views, segs, log) if use_sam else [None] * len(images)
     prof_fgs = _sam_masks(prof_imgs, [dict(lmk=None, name=n) for n in prof_names], prof_segs, log)         if use_sam and use_silhouette else [None] * len(prof_imgs)
@@ -195,7 +223,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     meta = dict(
         id=run_id,
         views=[dict(name=v["name"], reproj_px=round(v.get("reproj_px", -1), 2),
-                    yaw=round(v["info"].get("yaw", 0), 1)) for v in views]
+                    yaw=round(v["info"].get("yaw", 0), 1), source=VIDEO if v["name"] in from_video else "photo")
+               for v in views]
         + [dict(name=n, used=n in accepted, source=VIDEO if n in from_video else "photo",
                 **profile_fit.get(n, {})) for n in prof_names],
         video=video_info,

@@ -17,9 +17,15 @@
         <h1>Üç fotoğraf yükleyin</h1>
         <p>Önden, sağ çaprazdan ve sol çaprazdan çekilmiş üç fotoğraf yeterli. İyi ve eşit ışık, nötr ifade, alın açık ve gözlüksüz olmalı; yüz kadrajın büyük bölümünü kaplamalı.</p>
       </section>
+      <label class="bulk" id="bulk">
+        <input type="file" accept="image/*,video/*" multiple hidden>
+        <b>Tüm fotoğrafları ve videoyu buraya bırakın</b>
+        <span>Açılar otomatik bulunur, her fotoğraf kendi yerine yerleşir. Video eksik açıları (özellikle profilleri) tamamlar; tek başına video da yeterli.</span>
+        <span class="bulk-msg" id="bulk-msg"></span>
+      </label>
       <section class="slots" id="required-slots"></section>
       <details class="optional">
-        <summary>İsteğe bağlı: profil fotoğrafları ve kısa video (burun profilini netleştirir)</summary>
+        <summary>İsteğe bağlı: profil fotoğrafları (burun profilini netleştirir)</summary>
         <section class="slots" id="optional-slots"></section>
       </details>
       <div class="actions">
@@ -42,12 +48,23 @@
             <button data-mode="side">Yan yana</button>
             <button data-mode="curtain">Perde</button>
           </div>
+          <div class="seg" id="extra-tools">
+            <button type="button" id="btn-photo-compare">Fotoğrafla karşılaştır</button>
+            <button type="button" id="btn-measure">Ölçüm (F15)</button>
+            <button type="button" id="btn-diff">Fark (F16)</button>
+          </div>
         </div>
         <div id="canvas-wrap">
           <canvas id="c"></canvas>
           <div class="tag tag-left hidden" id="tag-before">ÖNCESİ</div>
           <div class="tag tag-right hidden" id="tag-after">SONRASI</div>
           <div id="curtain-handle" class="hidden"><span></span></div>
+          <div id="diff-legend" class="diff-legend hidden">
+            <span>−4 mm</span><i class="diff-bar"></i><span>+4 mm</span>
+            <b id="diff-max">Max Δ: 0.00 mm</b>
+          </div>
+          <svg id="measure-svg" class="measure-svg hidden"></svg>
+          <div id="measure-card" class="measure-card hidden"></div>
         </div>
       </section>
       <aside class="panel">
@@ -62,6 +79,8 @@
           <a id="dl-glb" class="btn" download="model_oncesi.glb">Düzenlenmemiş model (GLB)</a>
           <button id="dl-edited">Düzenlenmiş model (GLB)</button>
           <button id="dl-json">Değişiklik listesi (JSON)</button>
+          <button id="dl-pafta">6 görünüm pafta (PNG · F17)</button>
+          <button id="dl-pdf">6 görünüm pafta yazdır (PDF · F17)</button>
         </div>
         <h2>Bilgi</h2>
         <div id="info" class="info"></div>

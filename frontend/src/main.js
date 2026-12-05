@@ -1,5 +1,7 @@
 import "./style.css";
 import { Viewer, VIEWS, TOOL_VIEW } from "./viewer.js";
+import { buildAnchorIndices, renderMeasurements } from "./measurements.js";
+import { exportSixViewPafta, openPhotoCompareModal } from "./pafta.js";
 
 const $ = (s) => document.querySelector(s);
 const fmt = (n, d = 1) => n.toLocaleString("tr-TR", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -11,7 +13,6 @@ const SLOTS = [
   { id: "left45", title: "Sol çapraz", hint: "Baş sola yaklaşık 45° dönük", req: true, yaw: -45 },
   { id: "right90", title: "Sağ profil", hint: "Baş sağa 90° dönük", req: false, yaw: 90 },
   { id: "left90", title: "Sol profil", hint: "Baş sola 90° dönük", req: false, yaw: -90 },
-  { id: "video", title: "Video", hint: "5–10 sn, baş yavaşça sağa ve sola tam yana döner", req: false, video: true },
 ];
 const files = {};
 const previews = {}; // slot -> önizleme URL'si (yeniden seçilince serbest bırakılır)
@@ -26,22 +27,16 @@ function poseSvg(yaw) {
     <path d="M${50 + ex} 50 L${nx} 64 L${50 + ex} 66" fill="none" stroke="#0f6e73" stroke-width="3" stroke-linejoin="round"/></svg>`;
 }
 
-function videoSvg() {
-  return `<svg viewBox="0 0 100 100"><ellipse cx="50" cy="52" rx="24" ry="31" fill="none" stroke="#0f6e73" stroke-width="3"/>
-    <path d="M18 30 A40 40 0 0 1 82 30" fill="none" stroke="#0f6e73" stroke-width="3"/>
-    <path d="M82 30 l-9 -2 M82 30 l-1 -9 M18 30 l9 -2 M18 30 l1 -9" stroke="#0f6e73" stroke-width="3" stroke-linecap="round"/></svg>`;
-}
-
 function buildSlots() {
   for (const s of SLOTS) {
     const el = document.createElement("label");
     el.className = "slot";
     el.innerHTML = `<div class="slot-head"><span class="slot-title">${s.title}</span>
       <span class="slot-badge ${s.req ? "" : "opt"}">${s.req ? "Zorunlu" : "İsteğe bağlı"}</span></div>
-      <div class="slot-body">${s.video ? videoSvg() : poseSvg(s.yaw)}</div>
+      <div class="slot-body">${poseSvg(s.yaw)}</div>
       <div class="slot-hint">${s.hint}. Tıklayın ya da sürükleyin.</div>
       <div class="slot-msg"></div>
-      <input type="file" accept="${s.video ? "video/*" : "image/*"}" hidden>`;
+      <input type="file" accept="image/*" hidden>`;
     el._id = s.id;
     const input = el.querySelector("input");
     input.addEventListener("change", () => input.files[0] && setFile(s, el, input.files[0]));
@@ -57,29 +52,9 @@ async function setFile(slot, el, file) {
   el.classList.remove("ok", "bad");
   if (previews[slot.id]) URL.revokeObjectURL(previews[slot.id]);
   previews[slot.id] = URL.createObjectURL(file);
+  el.querySelector(".slot-body").innerHTML = `<img src="${previews[slot.id]}" alt="${slot.title}">`;
   delete yaws[slot.id];
   const msg = el.querySelector(".slot-msg");
-  if (slot.video) {
-    // video sunucuda model üretilirken incelenir: profil kareleri buradan seçilir
-    el.querySelector(".slot-body").innerHTML = `<video src="${previews[slot.id]}" muted playsinline></video>`;
-    const v = el.querySelector("video");
-    v.addEventListener("loadedmetadata", () => {
-      if (files[slot.id] !== file) return;
-      const d = v.duration;
-      el._warnings = d > 30 ? ["Video uzun; yalnız ilk 30 saniyesi kullanılır. 5–10 saniye yeterli."] : [];
-      showSlotState(el);
-      if (!el._warnings.length) msg.textContent = `✓ ${fmt(d)} sn · profil kareleri videodan alınır`;
-    });
-    v.addEventListener("error", () => {
-      if (files[slot.id] !== file) return;
-      el._warnings = [];
-      showSlotState(el);
-      msg.textContent = "✓ Video eklendi (önizleme desteklenmiyor, sunucuda incelenecek)";
-    });
-    updateBuildButton();
-    return;
-  }
-  el.querySelector(".slot-body").innerHTML = `<img src="${previews[slot.id]}" alt="${slot.title}">`;
   msg.className = "slot-msg";
   msg.textContent = "Kontrol ediliyor…";
   updateBuildButton();
@@ -131,8 +106,64 @@ function checkDirections() {
 }
 
 function updateBuildButton() {
-  $("#btn-build").disabled = !SLOTS.filter((s) => s.req).every((s) => files[s.id]);
+  $("#btn-build").disabled = !(videoFile || SLOTS.filter((s) => s.req).every((s) => files[s.id]));
 }
+
+// ---------- Toplu yükleme: açı otomatik bulunur, video eksik açıları tamamlar ----------
+let videoFile = null;
+let uploadGen = 0; // "Yeni kişi" ile artar; eski kişinin geç gelen sonuçları atılır
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+async function bulkAdd(list) {
+  const gen = uploadGen;
+  const msg = $("#bulk-msg");
+  const imgs = [...list].filter((f) => f.type.startsWith("image/"));
+  const vids = [...list].filter((f) => f.type.startsWith("video/"));
+  if (vids.length) videoFile = vids[0];
+  msg.textContent = imgs.length ? "Açılar bulunuyor…" : "";
+  const results = await Promise.all(imgs.map(async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await (await fetch("/api/check?kind=auto", { method: "POST", body: fd })).json();
+      return { file, pose: r.info && r.info.pose, yaw: r.info && r.info.yaw };
+    } catch {
+      return { file, pose: null };
+    }
+  }));
+  if (gen !== uploadGen) return; // bu arada yeni kişiye geçildi
+  // aynı açıya birden çok fotoğraf düşerse hedef açıya en yakını kalır
+  const best = {};
+  const target = Object.fromEntries(SLOTS.map((s) => [s.id, -s.yaw])); // MediaPipe işareti: sağ = negatif
+  for (const r of results) {
+    if (!r.pose) continue;
+    const d = typeof r.yaw === "number" ? Math.abs(r.yaw - target[r.pose]) : 0;
+    if (!best[r.pose] || d < best[r.pose].d) best[r.pose] = { ...r, d };
+  }
+  const slotEl = {};
+  document.querySelectorAll(".slot").forEach((el) => (slotEl[el._id] = el));
+  for (const s of SLOTS) if (best[s.id]) setFile(s, slotEl[s.id], best[s.id].file);
+  if (best.right90 || best.left90) document.querySelector("details.optional").open = true;
+  const placed = Object.keys(best).length;
+  const skipped = results.length - Object.values(best).length;
+  const miss = SLOTS.filter((s) => s.req && !files[s.id]).map((s) => s.title);
+  msg.innerHTML = [
+    imgs.length ? `${placed} fotoğraf yerleşti` : "",
+    skipped ? `${skipped} fotoğrafın açısı bulunamadı ya da fazlaydı` : "",
+    videoFile ? `Video: ${esc(videoFile.name)} (eksik açılar videodan alınacak)` : "",
+    miss.length && !videoFile ? `Eksik: ${miss.join(", ")}` : "",
+  ].filter(Boolean).join(" · ");
+  updateBuildButton();
+}
+
+(() => {
+  const bulk = $("#bulk");
+  const input = bulk.querySelector("input");
+  input.addEventListener("change", () => { bulkAdd(input.files); input.value = ""; });
+  bulk.addEventListener("dragover", (e) => { e.preventDefault(); bulk.classList.add("over"); });
+  bulk.addEventListener("dragleave", () => bulk.classList.remove("over"));
+  bulk.addEventListener("drop", (e) => { e.preventDefault(); bulk.classList.remove("over"); bulkAdd(e.dataTransfer.files); });
+})();
 
 // ---------- Zamanlayıcı (yüklemeden düzenlenebilir modele) ----------
 let tStart = 0, timerId = 0;
@@ -159,6 +190,7 @@ $("#btn-build").addEventListener("click", async () => {
   try {
     const fd = new FormData();
     for (const [k, f] of Object.entries(files)) fd.append(k, f);
+    if (videoFile) fd.append("video", videoFile);
     const res = await fetch("/api/jobs", { method: "POST", body: fd });
     if (!res.ok) throw new Error((await res.json()).detail || "Gönderim başarısız");
     const { id } = await res.json();
@@ -188,6 +220,17 @@ $("#btn-build").addEventListener("click", async () => {
 const viewer = new Viewer($("#c"));
 window.__viewer = viewer; // hata ayıklama
 let values = {}, history = [];
+let anchors = null, showMeasure = false, showDiff = false;
+
+viewer.onDiffStats = (s) => {
+  $("#diff-max").textContent = `Max Δ: ${s.maxAbsMm.toFixed(2)} mm`;
+  $("#btn-diff").textContent = showDiff ? `Fark (${s.maxAbsMm.toFixed(1)} mm)` : "Fark (F16)";
+};
+viewer.onRender = () => {
+  if (showMeasure && anchors) {
+    renderMeasurements($("#measure-svg"), $("#measure-card"), viewer, anchors);
+  }
+};
 
 function buildViewButtons() {
   const box = $("#views");
@@ -267,6 +310,7 @@ function placeHandle() { $("#curtain-handle").style.left = `${viewer.split * 100
 
 async function openEditor() {
   await viewer.load(`/api/runs/${runId}/model.glb`, meta);
+  anchors = buildAnchorIndices(viewer.base, meta.keypoints);
   values = {}; history = [];
   buildTools();
   $("#upload-screen").classList.add("hidden");
@@ -274,6 +318,7 @@ async function openEditor() {
   viewer.resize();
   goView("front");
   $("#dl-glb").href = `/api/runs/${runId}/model.glb`;
+  viewer.invalidate();
 }
 
 function renderInfo() {
@@ -286,6 +331,8 @@ function renderInfo() {
     Kullanılan: ${used.filter((v) => v.source !== "video").length} fotoğraf${
       used.some((v) => v.source === "video") ? ` + ${used.filter((v) => v.source === "video").length} video karesi` : ""} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
     ${prof.length ? `Burun profil uyumu (silüet, medyan): ${prof.join(", ")}<br>` : ""}
+    ${meta.video && meta.video.used ? `Video: ${meta.video.frames} kare incelendi, ${meta.video.used.length ? `videodan alınan açılar: ${meta.video.used.join(", ")}` : "fotoğraflar yeterliydi"} (${fmt(meta.video.seconds)} sn)<br>` : ""}
+    ${meta.video && meta.video.error ? `<span class="warn">⚠ ${meta.video.error}</span><br>` : ""}
     ${warns.map((w) => `<span class="warn">⚠ ${w}</span>`).join("<br>")}`;
 }
 
@@ -306,7 +353,56 @@ $("#dl-json").addEventListener("click", () => {
 $("#dl-edited").addEventListener("click", async () => {
   download(new Blob([await viewer.exportEdited()], { type: "model/gltf-binary" }), "model_sonrasi.glb");
 });
+$("#dl-pafta").addEventListener("click", () => {
+  exportSixViewPafta(viewer, { views: VIEWS, tools: meta?.tools || [], values, totalSec, asPdf: false });
+});
+$("#dl-pdf").addEventListener("click", () => {
+  exportSixViewPafta(viewer, { views: VIEWS, tools: meta?.tools || [], values, totalSec, asPdf: true });
+});
+$("#btn-photo-compare").addEventListener("click", () => {
+  openPhotoCompareModal({ viewer, previews });
+});
+$("#btn-measure").addEventListener("click", () => {
+  showMeasure = !showMeasure;
+  $("#btn-measure").classList.toggle("on", showMeasure);
+  $("#measure-svg").classList.toggle("hidden", !showMeasure);
+  $("#measure-card").classList.toggle("hidden", !showMeasure);
+  if (showMeasure && anchors) renderMeasurements($("#measure-svg"), $("#measure-card"), viewer, anchors);
+});
+$("#btn-diff").addEventListener("click", () => {
+  showDiff = !showDiff;
+  $("#btn-diff").classList.toggle("on", showDiff);
+  $("#diff-legend").classList.toggle("hidden", !showDiff);
+  viewer.setDiffMap(showDiff);
+});
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !$("#editor-screen").classList.contains("hidden")) {
+    e.preventDefault();
+    if (history.length) { values = JSON.parse(history.pop()); syncTools(); }
+  }
+});
+// Yeni kişi: önceki kişinin fotoğrafları/videosu bir sonrakine karışmasın
+function resetUploads() {
+  uploadGen++;
+  for (const k of Object.keys(files)) delete files[k];
+  for (const k of Object.keys(yaws)) delete yaws[k];
+  for (const k of Object.keys(previews)) { URL.revokeObjectURL(previews[k]); delete previews[k]; }
+  videoFile = null;
+  $("#bulk-msg").textContent = "";
+  document.querySelectorAll(".slot").forEach((el) => {
+    const s = SLOTS.find((x) => x.id === el._id);
+    el.classList.remove("filled", "ok", "bad");
+    el._warnings = null;
+    el._dirWarn = null;
+    el.querySelector(".slot-body").innerHTML = poseSvg(s.yaw);
+    el.querySelector(".slot-msg").className = "slot-msg";
+    el.querySelector(".slot-msg").textContent = "";
+    el.querySelector("input").value = "";
+  });
+}
+
 $("#btn-new").addEventListener("click", () => {
+  resetUploads();
   $("#editor-screen").classList.add("hidden");
   $("#upload-screen").classList.remove("hidden");
   $("#progress").classList.add("hidden");
