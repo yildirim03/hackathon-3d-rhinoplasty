@@ -18,6 +18,14 @@ JOBS: dict = {}
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_VIDEO_BYTES = 200 * 1024 * 1024
 MAX_ACTIVE_JOBS = 3  # GPU tek iş yürütür; kuyruk şişip bellek dolmasın
+STALE_JOB_S = 300    # bundan eski bitmemiş iş takılmış sayılır, yer kaplamaz
+_uploading = 0       # gövdesi okunmakta olan istekler (tek olay döngüsünde, kilit gerekmez)
+
+
+def _active_jobs() -> int:
+    now = time.time()
+    return sum(1 for j in JOBS.values()
+               if not j["done"] and not j["error"] and now - j["started"] < STALE_JOB_S)
 
 
 async def _read_capped(f, limit: int) -> bytes:
@@ -71,8 +79,19 @@ async def check(kind: str, file: UploadFile = File(...)):
 
 @app.post("/api/jobs")
 async def create_job(request: Request):
-    if sum(1 for j in JOBS.values() if not j["done"] and not j["error"]) >= MAX_ACTIVE_JOBS:
+    global _uploading
+    # yer, gövde okunmadan önce ayrılır: aynı anda gelen yüklemeler sınırı aşamaz
+    if _active_jobs() + _uploading >= MAX_ACTIVE_JOBS:
         raise HTTPException(429, "Sunucu meşgul, önceki model bitince tekrar deneyin.")
+    _uploading += 1
+    try:
+        files = await _read_job_files(request)
+    finally:
+        _uploading -= 1
+    return _start_job(files)
+
+
+async def _read_job_files(request: Request) -> dict:
     form = await request.form()
     files = {}
     for k, v in form.items():
@@ -88,6 +107,10 @@ async def create_job(request: Request):
     missing = [pipeline.LABELS[k] for k in pipeline.REQUIRED if k not in files]
     if missing and "video" not in files:  # video varsa eksikler videodan tamamlanır
         raise HTTPException(400, f"Eksik fotoğraf: {', '.join(missing)}")
+    return files
+
+
+def _start_job(files: dict) -> dict:
     jid = uuid.uuid4().hex[:10]
     JOBS[jid] = dict(stage="Sırada", frac=0.0, done=False, error=None, started=time.time())
 
