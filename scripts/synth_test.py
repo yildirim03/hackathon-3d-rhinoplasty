@@ -36,14 +36,7 @@ def render(verts, faces, colors, yaw_deg, W=900, H=1200):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
-def main():
-    flame = get_flame()
-    rng = np.random.default_rng(0)
-    shape = torch.tensor(rng.normal(0, 1.0, 50), dtype=torch.float32, device=flame.device)
-    with torch.no_grad():
-        gt = flame(shape).cpu().numpy()
-    faces = flame.faces
-    masks = load_masks()
+def face_colors(gt, masks):
     col = np.tile(np.array([214.0, 168.0, 146.0]), (len(gt), 1))
     col[masks["lips"]] = [170, 80, 80]
     for e in ("left_eyeball", "right_eyeball"):
@@ -55,6 +48,18 @@ def main():
     er = masks["eye_region"]
     top = er[gt[er, 1] > np.percentile(gt[er, 1], 80)]
     col[top] = [90, 60, 45]
+    return col
+
+
+def main():
+    flame = get_flame()
+    rng = np.random.default_rng(0)
+    shape = torch.tensor(rng.normal(0, 1.0, 50), dtype=torch.float32, device=flame.device)
+    with torch.no_grad():
+        gt = flame(shape).cpu().numpy()
+    faces = flame.faces
+    masks = load_masks()
+    col = face_colors(gt, masks)
 
     files = {}
     for name, yaw in (("front", 0), ("right45", 45), ("left45", -45)):
