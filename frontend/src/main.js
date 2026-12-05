@@ -106,8 +106,64 @@ function checkDirections() {
 }
 
 function updateBuildButton() {
-  $("#btn-build").disabled = !SLOTS.filter((s) => s.req).every((s) => files[s.id]);
+  $("#btn-build").disabled = !(videoFile || SLOTS.filter((s) => s.req).every((s) => files[s.id]));
 }
+
+// ---------- Toplu yükleme: açı otomatik bulunur, video eksik açıları tamamlar ----------
+let videoFile = null;
+let uploadGen = 0; // "Yeni kişi" ile artar; eski kişinin geç gelen sonuçları atılır
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+async function bulkAdd(list) {
+  const gen = uploadGen;
+  const msg = $("#bulk-msg");
+  const imgs = [...list].filter((f) => f.type.startsWith("image/"));
+  const vids = [...list].filter((f) => f.type.startsWith("video/"));
+  if (vids.length) videoFile = vids[0];
+  msg.textContent = imgs.length ? "Açılar bulunuyor…" : "";
+  const results = await Promise.all(imgs.map(async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await (await fetch("/api/check?kind=auto", { method: "POST", body: fd })).json();
+      return { file, pose: r.info && r.info.pose, yaw: r.info && r.info.yaw };
+    } catch {
+      return { file, pose: null };
+    }
+  }));
+  if (gen !== uploadGen) return; // bu arada yeni kişiye geçildi
+  // aynı açıya birden çok fotoğraf düşerse hedef açıya en yakını kalır
+  const best = {};
+  const target = Object.fromEntries(SLOTS.map((s) => [s.id, -s.yaw])); // MediaPipe işareti: sağ = negatif
+  for (const r of results) {
+    if (!r.pose) continue;
+    const d = typeof r.yaw === "number" ? Math.abs(r.yaw - target[r.pose]) : 0;
+    if (!best[r.pose] || d < best[r.pose].d) best[r.pose] = { ...r, d };
+  }
+  const slotEl = {};
+  document.querySelectorAll(".slot").forEach((el) => (slotEl[el._id] = el));
+  for (const s of SLOTS) if (best[s.id]) setFile(s, slotEl[s.id], best[s.id].file);
+  if (best.right90 || best.left90) document.querySelector("details.optional").open = true;
+  const placed = Object.keys(best).length;
+  const skipped = results.length - Object.values(best).length;
+  const miss = SLOTS.filter((s) => s.req && !files[s.id]).map((s) => s.title);
+  msg.innerHTML = [
+    imgs.length ? `${placed} fotoğraf yerleşti` : "",
+    skipped ? `${skipped} fotoğrafın açısı bulunamadı ya da fazlaydı` : "",
+    videoFile ? `Video: ${esc(videoFile.name)} (eksik açılar videodan alınacak)` : "",
+    miss.length && !videoFile ? `Eksik: ${miss.join(", ")}` : "",
+  ].filter(Boolean).join(" · ");
+  updateBuildButton();
+}
+
+(() => {
+  const bulk = $("#bulk");
+  const input = bulk.querySelector("input");
+  input.addEventListener("change", () => { bulkAdd(input.files); input.value = ""; });
+  bulk.addEventListener("dragover", (e) => { e.preventDefault(); bulk.classList.add("over"); });
+  bulk.addEventListener("dragleave", () => bulk.classList.remove("over"));
+  bulk.addEventListener("drop", (e) => { e.preventDefault(); bulk.classList.remove("over"); bulkAdd(e.dataTransfer.files); });
+})();
 
 // ---------- Zamanlayıcı (yüklemeden düzenlenebilir modele) ----------
 let tStart = 0, timerId = 0;
@@ -134,6 +190,7 @@ $("#btn-build").addEventListener("click", async () => {
   try {
     const fd = new FormData();
     for (const [k, f] of Object.entries(files)) fd.append(k, f);
+    if (videoFile) fd.append("video", videoFile);
     const res = await fetch("/api/jobs", { method: "POST", body: fd });
     if (!res.ok) throw new Error((await res.json()).detail || "Gönderim başarısız");
     const { id } = await res.json();
@@ -273,6 +330,8 @@ function renderInfo() {
   $("#info").innerHTML = `Yüklemeden modele: <b>${fmt(totalSec)} sn</b> (sunucu ${fmt(t.total)} sn)<br>
     Kullanılan fotoğraf: ${used.length} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
     ${prof.length ? `Burun profil uyumu (silüet, medyan): ${prof.join(", ")}<br>` : ""}
+    ${meta.video && meta.video.used ? `Video: ${meta.video.frames} kare incelendi, ${meta.video.used.length ? `videodan alınan açılar: ${meta.video.used.join(", ")}` : "fotoğraflar yeterliydi"} (${fmt(meta.video.seconds)} sn)<br>` : ""}
+    ${meta.video && meta.video.error ? `<span class="warn">⚠ ${meta.video.error}</span><br>` : ""}
     ${warns.map((w) => `<span class="warn">⚠ ${w}</span>`).join("<br>")}`;
 }
 
@@ -321,7 +380,28 @@ window.addEventListener("keydown", (e) => {
     if (history.length) { values = JSON.parse(history.pop()); syncTools(); }
   }
 });
+// Yeni kişi: önceki kişinin fotoğrafları/videosu bir sonrakine karışmasın
+function resetUploads() {
+  uploadGen++;
+  for (const k of Object.keys(files)) delete files[k];
+  for (const k of Object.keys(yaws)) delete yaws[k];
+  for (const k of Object.keys(previews)) { URL.revokeObjectURL(previews[k]); delete previews[k]; }
+  videoFile = null;
+  $("#bulk-msg").textContent = "";
+  document.querySelectorAll(".slot").forEach((el) => {
+    const s = SLOTS.find((x) => x.id === el._id);
+    el.classList.remove("filled", "ok", "bad");
+    el._warnings = null;
+    el._dirWarn = null;
+    el.querySelector(".slot-body").innerHTML = poseSvg(s.yaw);
+    el.querySelector(".slot-msg").className = "slot-msg";
+    el.querySelector(".slot-msg").textContent = "";
+    el.querySelector("input").value = "";
+  });
+}
+
 $("#btn-new").addEventListener("click", () => {
+  resetUploads();
   $("#editor-screen").classList.add("hidden");
   $("#upload-screen").classList.remove("hidden");
   $("#progress").classList.add("hidden");
