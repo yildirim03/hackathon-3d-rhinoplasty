@@ -24,6 +24,10 @@
 
 Önceki 8001 yükleme hatasının nedeni eksik `face_landmarker.task` dosyasıydı. Kopyalanan `assets/` içindeki iki MediaPipe modeli, üç FLAME varlığı ve SAM ağırlığı beklenen yollarda. Model indirme betiği mevcut kurulumda gereksiz. [Durum ve test sonuçları](K3_DURUM.md)
 
+## İlk gerçek fotoğraf testi
+
+Üç gerçek fotoğrafla ilk 3B model başarıyla üretildi. Tek çalıştırmada toplam üretim süresi 36,8 saniye, sunucu işlem süresi 35,8 saniye ve doku kapsaması %84’tü. Kafa arkası, şakak ve boyunda doku eksiklikleri görüldü. Altı temel burun aracının ayrıntılı manuel doğrulaması bekliyor. [Test kaydı](K3_DURUM.md#ilk-gerçek-fotoğraf-testi)
+
 ## Yerel geliştirme ve demo
 
 Windows x64, Node 26.13.1, npm 11.20.0, Three.js 0.187.0 ve Vite 8.4.1. `.venv` imzalı Python 3.12.10, Torch 2.15.0+cpu, torchvision 0.29.2+cpu, SAM-2 1.0 ve PyAV 16.1.0 kullanıyor. PyAV 19.0.2’nin DLL’i Windows Uygulama Denetimi tarafından engellendiği için bu makinede 16.1.0 kuruldu. Kurulum kapsamı `.venv` ile sınırlı. Model ve çıktı klasörleri ile taşınabilir Python çalışma ortamı Git dışında.

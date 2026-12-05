@@ -56,4 +56,10 @@ Yedi dosya da yeni çalışma ağacına alınmadı. Özellikle eski 12/12 test s
 - Edge ve Playwright ile sentetik düzenleyicide altı aracın geometriye etkisi ve sıfırlaması, geri alma, altı kamera seçeneği, yan yana/perde, ölçüm, fark haritası ve dışa aktarma geçti. İndirilen JSON’da +4 mm düzenleme, GLB başlığı ve 2.400 × 1.760 PNG pafta bütünlüğü doğrulandı. Tarayıcı `favicon.ico` için 404 kaydetti.
 - Gönüllü verisi, CUDA/NVDEC profil yolu ve PDF yazdırma bu aşamada çalıştırılmadı.
 
+## İlk gerçek fotoğraf testi
+
+- Üç gerçek fotoğrafla tek çalıştırmada 3B model üretimi başarılı oldu. Yüklemeden modele toplam süre 36,8 saniye, sunucu işlem süresi 35,8 saniye ve doku kapsaması %84 olarak kaydedildi.
+- Kafa arkası, şakak ve boyun bölgelerinde doku eksiklikleri gözlemlendi.
+- Altı temel burun aracının ayrıntılı manuel doğrulaması henüz tamamlanmadı.
+
 [Uygulama](http://127.0.0.1:8001/) · [API belgeleri](http://127.0.0.1:8001/docs) · [Yerel başlatma ve oturum aktarımı](K3_CONTEXT.md) · [Çalışma kuralları](../AGENTS.md)
