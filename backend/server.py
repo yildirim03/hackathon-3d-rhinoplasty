@@ -15,6 +15,18 @@ from .config import FRONTEND_DIST, RUNS
 from .landmarks import analyze
 
 JOBS: dict = {}
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_VIDEO_BYTES = 300 * 1024 * 1024
+
+
+async def _read_capped(f, limit: int) -> bytes:
+    """Dosyayı parça parça okur; sınırı aşarsa 413 (bellek taşmasın)."""
+    buf = bytearray()
+    while chunk := await f.read(1 << 20):
+        buf += chunk
+        if len(buf) > limit:
+            raise HTTPException(413, f"Dosya çok büyük (en fazla {limit // (1024 * 1024)} MB).")
+    return bytes(buf)
 GPU_LOCK = threading.Lock()
 
 
@@ -37,12 +49,23 @@ app = FastAPI(title="Burun Simülasyonu", lifespan=lifespan)
 
 @app.post("/api/check")
 async def check(kind: str, file: UploadFile = File(...)):
-    data = await file.read()
+    """kind=auto: fotoğrafın açısı otomatik bulunur (info.pose), uyarılar o açıya göre verilir."""
+    data = await _read_capped(file, MAX_IMAGE_BYTES)
     try:
-        img, lmk, warns, info = analyze(data, kind)
+        if kind == "auto":
+            from .autopose import classify
+            from .landmarks import detect, load_image, quality
+
+            img = load_image(data)
+            lmk, M = detect(img)
+            pose = classify(img, lmk, M)
+            warns, info = quality(img, lmk, pose["pose"] or "front", M)
+            info.update(pose=pose["pose"], by=pose["by"])
+        else:
+            img, lmk, warns, info = analyze(data, kind)
     except Exception:
         return {"ok": False, "warnings": ["Fotoğraf açılamadı. JPG ya da PNG yükleyin."]}
-    return {"ok": lmk is not None, "warnings": warns, "info": info}
+    return {"ok": lmk is not None or info.get("pose") in ("right90", "left90"), "warnings": warns, "info": info}
 
 
 @app.post("/api/jobs")
@@ -51,9 +74,12 @@ async def create_job(request: Request):
     files = {}
     for k, v in form.items():
         if hasattr(v, "read") and k in pipeline.REQUIRED + pipeline.OPTIONAL:
-            files[k] = await v.read()
+            files[k] = await _read_capped(v, MAX_IMAGE_BYTES)
+        elif hasattr(v, "read") and k == "video":
+            files[k] = await _read_capped(v, MAX_VIDEO_BYTES)
+            files["video_name"] = (getattr(v, "filename", None) or "video.mp4")[-40:]
     missing = [pipeline.LABELS[k] for k in pipeline.REQUIRED if k not in files]
-    if missing:
+    if missing and "video" not in files:  # video varsa eksikler videodan tamamlanır
         raise HTTPException(400, f"Eksik fotoğraf: {', '.join(missing)}")
     jid = uuid.uuid4().hex[:10]
     JOBS[jid] = dict(stage="Sırada", frac=0.0, done=False, error=None, started=time.time())

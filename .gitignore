@@ -2,11 +2,17 @@
 foto/
 data/
 runs/
+outputs/
+*.mp4
+*.mov
+*.webm
+*.heic
 
 # Lisanslı / indirilen model dosyaları ve önbellek (scripts/download_models.py ile alınır)
 assets/flame/
 assets/models/
 assets/cache/
+backend/assets/
 
 # Yarışma belgesi
 *.pdf

@@ -66,13 +66,31 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     out = RUNS / run_id
     out.mkdir(parents=True, exist_ok=True)
 
+    video_info = None
+    if "video" in files:
+        progress("Video inceleniyor", 0.03)
+        t = time.time()
+        files = dict(files)
+        vdata, vname = files.pop("video"), files.pop("video_name", "video.mp4")
+        try:
+            from .video import frames_for_slots
+
+            got, video_info = frames_for_slots(vdata, have=[k for k in files], name=vname, log=log)
+            files.update(got)
+        except Exception as e:  # noqa: BLE001 - video bonus; bozuksa fotoğraflarla devam
+            log(f"video hatası: {e}")
+            video_info = dict(error="Video okunamadı, yalnız fotoğraflar kullanıldı.")
+        timings["video"] = time.time() - t
+    files.pop("video_name", None)
+
     progress("Fotoğraflar inceleniyor", 0.05)
+    t_land = time.time()
     views, images, warnings, names = [], [], {}, []
     prof_imgs, prof_names = [], []
     for name in REQUIRED + OPTIONAL:
         if name not in files:
             if name in REQUIRED:
-                raise ValueError(f"{LABELS[name]} fotoğrafı eksik.")
+                raise ValueError(f"{LABELS[name]} fotoğrafı eksik" + (" ve videoda bu açı bulunamadı." if video_info else "."))
             continue
         img, lmk, warns, info = analyze(files[name], name)
         if warns:
@@ -94,7 +112,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         names.append(name)
     segs = [segment(im) for im in images]
     prof_segs = [segment(im) for im in prof_imgs]
-    timings["landmarks"] = time.time() - t0
+    timings["landmarks"] = time.time() - t_land
     t = time.time()
     fgs = _sam_masks(images, views, segs, log) if use_sam else [None] * len(images)
     prof_fgs = _sam_masks(prof_imgs, [dict(lmk=None, name=n) for n in prof_names], prof_segs, log)         if use_sam and use_silhouette else [None] * len(prof_imgs)
@@ -167,6 +185,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         warnings=warnings,
         timings={k: round(v, 2) for k, v in timings.items()},
         texture_coverage=round(coverage, 3),
+        video=video_info,
         vmap=uv["vmap"].tolist(),
         tools=tools,
         keypoints=keypoints,
