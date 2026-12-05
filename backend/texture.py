@@ -13,6 +13,7 @@ ZBUF_SIDE = 768
 BAND_SIGMA = 3.0   # texel; bu ölçeğin altı (gözenek, kaş, kirpik) yüksek frekans bandı sayılır
 HIGH_POWER = 8     # yüksek bant ağırlığı w**8: pratikte en dik bakan görünüm kazanır, hayalet olmaz
 HAIR_DILATE = 5    # px; yüz texellerine saç kenarı da yazılmasın
+VIS_FEATHER = 4.0  # texel; görünürlük/maske sınırında ağırlık bu ölçekte yumuşakça sıfıra iner
 
 
 def _visible(cam, verts, faces, px, depth):
@@ -75,8 +76,8 @@ _region_cache = {}
 
 
 def _texel_regions(uv, F):
-    """Her geçerli texel için (bölge, yüz_mü). bölge: 1 = kafa üstü/arkası (saç), 0 = diğer (ten).
-    yüz_mü: alın-çene arası yüz yüzeyi; buraya fotoğraftaki saç pikselleri yazılmaz."""
+    """Her geçerli texel için (bölge, yüz_mü). bölge: 1 = kafa üstü/arkası (saç), 2 = göz küresi,
+    0 = diğer (ten). yüz_mü: alın-çene arası yüz yüzeyi; buraya fotoğraftaki saç pikselleri yazılmaz."""
     if "r" not in _region_cache:
         from .flame import load_masks
 
@@ -84,12 +85,24 @@ def _texel_regions(uv, F):
         n = int(uv["vmap"].max()) + 1
         lab = np.zeros(n, np.int8)
         lab[m["scalp"]] = 1
+        lab[m["left_eyeball"]] = 2
+        lab[m["right_eyeball"]] = 2
         face = np.zeros(n, bool)
         face[m["face"]] = True
         face[m["scalp"]] = False
         tv = uv["vmap"][F]  # üçgenin üç köşesi de yüzdeyse
         _region_cache["r"] = (lab[tv[:, 0]], face[tv].all(1))
     return _region_cache["r"]
+
+
+def _feather(vis, valid, vf_blur):
+    """İkili görünürlüğü (örtme, maske, saç reddi) atlas uzayında yumuşak ağırlığa çevirir: sınırda 0,
+    ~2 sigma içeride 1. Sert kesik (derinlik tamponu pikselleri) göz kapağı gibi yerlerde basamaklı
+    çizgi bırakıyordu; sınırdaki, örten nesnenin rengine bulaşmış pikseller de böylece dışarıda kalır."""
+    V = np.zeros(valid.shape, np.float32)
+    V[valid] = vis
+    f = cv2.GaussianBlur(V, (0, 0), VIS_FEATHER) / np.maximum(vf_blur, 1e-4)
+    return np.clip(2.0 * f[valid] - 1.0, 0, 1) * vis
 
 
 def _multiband(cols, ws, valid):
@@ -132,6 +145,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_masks
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
     region, face_tx = _texel_regions(uv, F)  # region: 0 ten, 1 saç bölgesi
 
+    vf_blur = cv2.GaussianBlur(valid.astype(np.float32), (0, 0), VIS_FEATHER)
     cols, ws = [], []
     for vi, (cam, img) in enumerate(zip(cams, images)):
         px, depth = cam.project(P)
@@ -153,7 +167,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_masks
         d = cam.center()[None] - P
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         cos = (N * d).sum(1)
-        w = np.clip((cos - 0.15) / 0.85, 0, 1) ** 4 * vis
+        w = np.clip((cos - 0.15) / 0.85, 0, 1) ** 4 * _feather(vis, valid, vf_blur)
         cols.append(_bilinear(img, px))
         ws.append(w)
 
@@ -186,7 +200,12 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_masks
     fill[valid] = np.where(region[:, None] == 1, hair, skin)
     fill = push_pull(fill, valid.astype(np.float32))
     vf = valid.astype(np.float32)
-    a = gutter_alpha(wt, valid)[..., None]
+    a = gutter_alpha(wt, valid)
+    # Göz küresinin fotoğraflarda göz kapağı altında kalan kısmı (modelde kapak açıklığı biraz geniş
+    # olabiliyor) ten rengiyle değil, göz küresinin görülen kısmından (push-pull) dolar
+    eye = np.zeros(valid.shape, bool)
+    eye[valid] = region == 2
+    a = np.where(eye, 1.0, a)[..., None]
     out = a * out + (1 - a) * _norm_blur(fill, vf, 3)
     # Kenar taşırma: atlas dışı texeller en yakın adanın rengini alır (mipmap/bilinear sızıntısı olmaz)
     out = push_pull(out, vf)
