@@ -24,7 +24,7 @@
 | 2 | Doku | ✅ bitti, main'de | NumPy, OpenCV (torch'suz, Mac'te de çalışır) | UV izdüşüm, renk eşitleme, dikişsiz harman. Sentetik testte hata 0,85/255 |
 | 3 | K1 ile birleşme | ⏳ **K1'i bekliyor** | FLAME kameraları + Bölüm 2 | Gerçek kişinin dokulu kafası (hedef G2, ~20.30) |
 | 4 | Video (+5) | ✅ gerçek videoda çalışıyor | OpenCV, MediaPipe | 12 kare seçildi, açı −58° ile +44° arası. **Tam profile kadar dönen video lazım (madde 2)** |
-| 5 | Benzerlik skoru, hız, yedek sunucu | 🟡 başladı | PyTorch CUDA (okul ağı kesiyor, kaldığı yerden devam eden indirme sürüyor), FLAME (K1'den) | Fotoğraf ile render yan yana, % skor, toplam < 60 sn, 4060'ta yedek sunucu |
+| 5 | Benzerlik skoru, hız, yedek sunucu | 🟡 başladı | PyTorch 2.11 + CUDA 12.8 ✅ kurulu, RTX 4060'ı görüyor, FLAME (K1'den) | Fotoğraf ile render yan yana, % skor, toplam < 60 sn, 4060'ta yedek sunucu |
 | 6 | Gerçek veriyle sağlamlaştırma | ⏳ sabah 08.00–10.00 | Tüm pipeline | Her gönüllüde çalışıyor |
 | 7 | Prova ve gizli test | ⏳ 10.30 prova, 12.30 test | Ekran kaydı (OBS), sayaç | 3 kişi × < 1 dk |
 
@@ -37,6 +37,10 @@
 | Video analizi (10 sn, 1080p) | ~1 sn |
 | Gerçek video (7 sn, 433 kare, 478×850) | 12 kare seçildi |
 | Doku (1024², 3 görünüm) | 1,5–1,8 sn (yük altındayken 3,5 sn) |
+
+## Ekip için not
+
+- PyTorch kurulum dosyaları bu makinede `heketon/wheels/` altında (2,7 GB). Başka bir Windows + Python 3.12 makinesine USB ile taşınıp `pip install torch-*.whl torchvision-*.whl` ile internetsiz kurulabilir. Okul ağı büyük indirmeleri kesiyor.
 
 ## Bilinen açıklar
 
