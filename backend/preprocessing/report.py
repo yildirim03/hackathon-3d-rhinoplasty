@@ -3,10 +3,12 @@
     cd backend
     .venv/Scripts/python -m preprocessing.report ../data          # -> ../outputs/rapor/index.html
 
-Rapor yüz fotoğrafları içerir: outputs/ git'e girmez, paylaşmayın (kişisel veri).
+Rapor tek dosyadır (görseller içine gömülü), ekip içinde gönderilebilir.
+Yüz fotoğrafları içerir: outputs/ git'e girmez; ekip dışına, GitHub'a veya internete koymayın.
 """
 from __future__ import annotations
 
+import base64
 import html
 import sys
 import time
@@ -35,6 +37,12 @@ def _overlay(v, scale_to: int = 520) -> np.ndarray:
         cv2.circle(im, (int(L[i, 0]), int(L[i, 1])), r * 3, (0, 220, 0) if i == 1 else (0, 0, 255), -1)
     s = scale_to / im.shape[1]
     return cv2.resize(im, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+
+
+def _embed(img: np.ndarray, quality: int = 82) -> str:
+    """Görseli HTML'ye gömülü data URI olarak döndürür: rapor tek dosya, her yerde açılır."""
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
 def _metrics(v) -> dict:
@@ -70,9 +78,8 @@ def build(folder: Path, out: Path) -> Path:
 
     cards = []
     for k, v in enumerate(photos):
-        cv2.imwrite(str(out / f"foto_{k}.jpg"), _overlay(v), [cv2.IMWRITE_JPEG_QUALITY, 85])
         m = _metrics(v)
-        cards.append(f"""<figure><img src="foto_{k}.jpg" alt="">
+        cards.append(f"""<figure><img src="{_embed(_overlay(v), 85)}" alt="">
 <figcaption><b>{html.escape(v.pose or 'poz yok')}</b> · {html.escape(v.name)}<br>
 yaw {v.yaw:+.1f}° · pitch {v.pitch:+.1f}° · {m['res']}<br>
 {_badge(m['sharp'] >= P.BLUR_THRESHOLD, f"netlik {m['sharp']:.0f} (eşik {P.BLUR_THRESHOLD:.0f})")}
@@ -83,9 +90,8 @@ yaw {v.yaw:+.1f}° · pitch {v.pitch:+.1f}° · {m['res']}<br>
     if frames:
         thumbs = []
         for k, v in enumerate(frames):
-            cv2.imwrite(str(out / f"kare_{k}.jpg"), _overlay(v, 260), [cv2.IMWRITE_JPEG_QUALITY, 80])
             m = _metrics(v)
-            thumbs.append(f'<figure class="s"><img src="kare_{k}.jpg" alt=""><figcaption>{html.escape(v.name)}<br>'
+            thumbs.append(f'<figure class="s"><img src="{_embed(_overlay(v, 260), 80)}" alt=""><figcaption>{html.escape(v.name)}<br>'
                           f'yaw {v.yaw:+.1f}° · netlik {m["sharp"]:.0f}</figcaption></figure>')
         yaws = [v.yaw for v in frames]
         W, H = 600, 60
@@ -113,13 +119,15 @@ figure{{margin:0;background:#1b1f24;border-radius:8px;overflow:hidden}}img{{widt
 figcaption{{padding:8px 10px;font-size:13px}}.b{{display:inline-block;padding:1px 7px;border-radius:9px;margin:3px 3px 0 0;font-size:12px}}
 .ok{{background:#14532d}}.bad{{background:#7f1d1d}}code{{color:#fbbf24}}.note{{color:#aaa;font-size:13px}}</style>
 <h1>K2 değerlendirme raporu</h1>
-<p class="note">{html.escape(str(folder))} · {time.strftime('%d.%m.%Y %H:%M')} · analiz {elapsed:.2f} sn · Kişisel veri: paylaşmayın.</p>
+<p class="note">{html.escape(str(folder))} · {time.strftime('%d.%m.%Y %H:%M')} · analiz {elapsed:.2f} sn · Kişisel veri: yalnız ekip içinde paylaşın.</p>
 <p>Zorunlu pozlar: {"tamam ✓" if not need else "EKSİK: " + ", ".join(need)}</p>
 <h2>Fotoğraflar</h2><p class="note">Kırmızı: göz/ağız/yanak · yeşil: burun ucu · turuncu: burun bölgesi · gri: 478 nokta.</p>
 <div class="grid">{''.join(cards)}</div>
 <h2>Video</h2>{vid_html}
 <h2>Uyarılar</h2><ul>{warns}</ul>
 </html>"""
+    for old in out.glob("*.jpg"):  # eski sürümün ayrı görsel dosyaları
+        old.unlink()
     path = out / "index.html"
     path.write_text(page, encoding="utf-8")
     return path
