@@ -92,7 +92,7 @@ README.md
 ```bash
 cd backend
 python -m venv .venv
-# Windows: .venv\Scriptsctivate    macOS/Linux: source .venv/bin/activate
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt            # çekirdek (Mac dahil her makine)
 # CUDA makineleri ek olarak:
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
