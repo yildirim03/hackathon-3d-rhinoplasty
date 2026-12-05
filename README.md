@@ -27,6 +27,7 @@ flowchart LR
 | Keskin kafa sınırı | SAM 2.1 small: kafa çevresinden kırpılmış görüntüde yüz noktalarıyla işaretlenir; burun kenarı MediaPipe'ın 256 px maskesinden daha hassas, arkadaki koyu giysi önündeki yüz kenarı da ayrılır (~0,7 sn) | `backend/sam.py` |
 | Çok açılı oturtma | FLAME şekil, ifade, çene ve görünüm başına kamera; 105 yüz noktası + kayan yanak/çene konturu | `backend/fit.py` |
 | Burun ince ayarı | Model silüeti ile fotoğraftaki SAM sınırı iki yönlü eşleştirilir (ICP; ters yön burun altı gibi içbükey yerleri yakalar); burun bölgesine Laplace düzgünleştirmeli yerel ofset | `backend/fit.py` |
+| Yoğun burun ipuçları (Pixel3DMM) | Her görünümde piksel başına yüzey normali (FLAME çerçevesi) modelin normaliyle karşılaştırılır; burun sırtındaki kemer/çukur gibi silüette görünmeyen iç şekli verir. 45° görünümlerde burun pikselleri için FLAME UV eşleşmesi, MediaPipe'ın çaprazda zayıf kalan burun noktalarını tamamlar (sentetik yer gerçeğinde burun hatası: MediaPipe 4,2 mm, UV 3,2–4,4 mm). Gölgeli sentetik test: 0,87 → 0,81 mm. Ağırlıklar yoksa adım atlanır | `backend/p3dmm.py`, `backend/fit.py` |
 | Profil (±90°, isteğe bağlı) | Tam profilde yüz noktaları güvenilmediği için yalnız silüet kullanılır: kamera, ön kameranın başın dikey ekseni etrafında 90° döndürülmesiyle başlar, burun ucu silüetin uç noktasına taşınır ve silüete hizalanır (ICP). Hizalama tutmazsa ya da MediaPipe fotoğrafı profilden az dönük ölçerse fotoğraf atlanır. Geometriye 0,3 ağırlıkla katılır, dokuya katılmaz; modelin profil uyumu (mm) bilgi panelinde gösterilir | `backend/fit.py` |
 | Video (5–10 sn, isteğe bağlı) | Eksik açılar videodan tamamlanır. Ön ve çapraz yuvalar anahtar karelerden seçilir (açıya yakınlık, sonra netlik; açı iki anahtar karenin arasında kaldıysa ara kare çözülür). Profil yuvaları için CUDA varsa video NVDEC ile baştan sona çözülür, saniyede 15 karede baş açısı ölçülür; MediaPipe'ın yüzü kaybettiği dizinin ortası ya da açının doyduğu platonun ortası profil anı sayılır ve yalnız o kare 2048 px çıkarılır (GPU yoksa anahtar karelerden silüetle seçilir). Profiller, yüklenen çapraz fotoğraflarla aynı yöne bakacak şekilde yuvalanır. Geliştirme verisinde burun profil silüet hatası yalnız fotoğrafla 1,1–1,3 mm, video profilleriyle 0,6–0,75 mm (aynı kareler üzerinde ölçüldü) | `backend/video.py`, `backend/autopose.py` |
 | Yanak, çene ve baş arkası | En az iki görünümdeki ten sınırına göre yanak genişliği ve çene yüksekliği yerel olarak ayarlanır (en çok 5 mm). Hizalanmış profilde arka ten sınırı görünüyorsa baş derinliği en çok 7 mm değişir. Görünmüyorsa yüz genişliğine ölçeklenen şablon, düz kalan arkayı tamamlar. | `backend/head_contour.py` |
@@ -84,6 +85,7 @@ backend/            FastAPI sunucusu ve rekonstrüksiyon akışı
   raster.py         numpy rasterleştirici
   tools.py          burun aracı ağırlıkları
   sam.py            SAM 2.1 ile keskin kafa sınırı
+  p3dmm.py          Pixel3DMM normal + UV tahmini (CC BY-NC)
 frontend/           Vite + Three.js arayüzü
 scripts/            kurulum, test ve hata ayıklama betikleri
 assets/             FLAME (repoda); MediaPipe/SAM modelleri ve önbellek (git dışı, kurulumda iner)
@@ -108,7 +110,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 $env:SAM2_BUILD_CUDA = "0"; uv pip install --python .venv\Scripts\python.exe --no-deps git+https://github.com/facebookresearch/sam2.git
 ```
 
-FLAME 2023 Open (CC-BY-4.0), FLAME maskeleri ve MediaPipe gömmesi repoda `assets/flame/` altında gelir (atıf: `assets/flame/LICENSE.md`). MediaPipe ve SAM 2 modelleri indirilir, UV atlası önceden hesaplanır:
+FLAME 2023 Open (CC-BY-4.0), FLAME maskeleri ve MediaPipe gömmesi repoda `assets/flame/` altında gelir (atıf: `assets/flame/LICENSE.md`). MediaPipe ve SAM 2 modelleri indirilir, UV atlası önceden hesaplanır. Pixel3DMM kaynak kodu (8 MB) ve ağırlıkları (3,7 GB, yazarların Google Drive bağlantıları) da indirilir; inmezse akış bu adım olmadan çalışır, atlamak için `--no-pixel3dmm`:
 
 ```powershell
 .venv\Scripts\python scripts\download_models.py
@@ -156,6 +158,8 @@ Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] 
 | MediaPipe Face Landmarker | 478 yüz noktası, baş pozu | Apache 2.0 |
 | MediaPipe Selfie Multiclass Segmenter | Saç/ten/arka plan maskesi | Apache 2.0 |
 | SAM 2.1 hiera-small (Meta) | Keskin kafa/yüz sınırı | Apache 2.0 |
+| ⚠️ Pixel3DMM (Giebenhain ve ark., kod ve ağırlıklar) | Piksel başına yüzey normali ve FLAME UV tahmini | **CC BY-NC 4.0 — ticari kullanıma kapalı** |
+| timm, PyTorch Lightning, einops | Pixel3DMM ağının çalıştırılması | Apache 2.0 / Apache 2.0 / MIT |
 | PyAV (`av`) | Video kare çözümleme ve donanım hızlandırma | BSD-3 (FFmpeg LGPL/GPL) |
 | PyTorch | Optimizasyon | BSD-3 |
 | xatlas (python-xatlas) | UV atlası | MIT |
@@ -163,5 +167,7 @@ Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] 
 | OpenCV, NumPy, SciPy, trimesh, Pillow | Görüntü/geometri işlemleri | Apache 2.0 / BSD / MIT / HPND |
 | FastAPI, Uvicorn | Sunucu | MIT / BSD |
 | three.js, Vite | Arayüz | MIT |
+
+**Ticari kullanıma izin vermeyen bileşen:** Pixel3DMM (https://github.com/SimonGiebenhain/pixel3dmm, commit `fcd1fa9`) CC BY-NC 4.0 lisanslıdır; yalnız araştırma/yarışma amaçlı kullanılır, repoya eklenmez (kurulumda indirilir, lisans metni `assets/pixel3dmm_src/repo/LICENSE`). Ticari bir kullanımda `backend/pipeline.py` içinde `USE_P3D = False` yapılmalı ya da ağırlıklar kaldırılmalıdır; akış bu adım olmadan çalışır.
 
 FLAME'in doku uzayı (texture space) ticari kullanıma kapalı olduğu için **kullanılmamaktadır**; doku tamamen kişinin kendi fotoğraflarından gelir. Yarışmanın kullanım hakkı koşulları ve üçüncü taraf lisansları geçerlidir.

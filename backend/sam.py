@@ -16,6 +16,7 @@ _predictor = None
 
 # işaret noktaları (MediaPipe 478): burun ucu, burun sırtı, alın, çene, iki yanak
 POS_POINTS = [4, 6, 10, 152, 50, 280]
+NOSE_TIP_MARGIN = 0.7  # silüet hedef bölgesi: burun ucu çevresinde (burun uzunluğu * bu) yarıçaplı disk
 
 
 def available() -> bool:
@@ -139,6 +140,10 @@ def head_foreground(img: np.ndarray, lmk, seg: np.ndarray, log=print):
         c = lmk[:, :2].mean(0)
         hull = cv2.convexHull(((lmk[:, :2] - c) * 1.15 + c).astype(np.int32))
         cv2.fillConvexPoly(inner, hull, 1)
+        # MediaPipe burnu şablona yakın tahmin eder: büyük/düşük burun ucunun kenarı yüz noktası zarfının
+        # dışında kalıp hedeften düşüyordu. Burun ucu çevresinde burun uzunluğuyla orantılı bir disk eklenir.
+        nose_len = float(np.linalg.norm(lmk[4, :2] - lmk[168, :2]))
+        cv2.circle(inner, tuple(int(v) for v in lmk[4, :2]), int(NOSE_TIP_MARGIN * nose_len), 1, -1)
         inner = inner.astype(bool)
     else:
         inner = zone.copy()

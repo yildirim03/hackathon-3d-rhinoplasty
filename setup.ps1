@@ -36,7 +36,7 @@ Invoke-Step "SAM 2" {
     $env:SAM2_BUILD_CUDA = "0"
     Install-Pip @("--no-deps", "git+https://github.com/facebookresearch/sam2.git")
 }
-Invoke-Step "Model dosyaları ve UV atlası" { & $py scripts\download_models.py }
+Invoke-Step "Model dosyaları ve UV atlası (Pixel3DMM dahil ~4 GB, ilk kurulumda uzun sürer)" { & $py scripts\download_models.py }
 
 if (Get-Command npm -ErrorAction SilentlyContinue) {
     Push-Location frontend

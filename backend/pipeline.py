@@ -76,6 +76,26 @@ def _depth_maps(images, views, log):
     return out
 
 
+# Pixel3DMM normal + UV tahmini (backend/p3dmm.py, CC BY-NC). Ağırlıklar yoksa ya da hata verirse atlanır.
+USE_P3D = True
+
+
+def _p3d_predict(images, views, segs, log):
+    from . import p3dmm
+    from .landmarks import SEG_FACE
+
+    kinds = p3dmm.wanted_kinds()
+    if not kinds:
+        return
+    for img, v, sg in zip(images, views, segs):
+        try:
+            out = p3dmm.predict(img, v["lmk"], kinds)
+            out["mask"] = p3dmm.crop_mask(sg == SEG_FACE, out["box"])
+            v["p3d"] = out
+        except Exception as e:  # noqa: BLE001 - isteğe bağlı adım akışı durdurmamalı
+            log(f"Pixel3DMM hatası ({v['name']}): {e}")
+
+
 def _orient_video_profiles(files, views, from_video, log):
     """Videodan gelen profiller autopose kuralıyla adlandırılır (sağa dönüş yaw < 0). Çapraz fotoğraflar
     elle ters kuralla yüklenmişse (sağ çapraz yaw > 0), profil kendi çaprazıyla aynı yöne bakmalı:
@@ -177,9 +197,15 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     fgs = _sam_masks(images, views, segs, log) if use_sam else [None] * len(images)
     prof_fgs = _sam_masks(prof_imgs, [dict(lmk=None, name=n) for n in prof_names], prof_segs, log)         if use_sam and use_silhouette else [None] * len(prof_imgs)
     timings["sam"] = time.time() - t
+    if USE_P3D and use_silhouette:
+        t = time.time()
+        _p3d_predict(images, views, segs, log)
+        timings["p3dmm"] = time.time() - t
 
     t = time.time()
-    depth_maps = _depth_maps(images, views, log)
+    from . import fit as fit_mod
+
+    depth_maps = _depth_maps(images, views, log) if fit_mod.DEPTH_CUE and use_silhouette else None
     timings["depth"] = time.time() - t
 
     progress("3D kafa oturtuluyor", 0.25)
@@ -291,7 +317,9 @@ def warmup():
     _sil_setup(flame)
     from . import depth_cue, sam
 
-    if depth_cue.available():
+    from . import fit as fit_mod
+
+    if fit_mod.DEPTH_CUE and depth_cue.available():
         try:
             depth_cue.get_model()
         except Exception as e:  # noqa: BLE001
@@ -305,6 +333,13 @@ def warmup():
                 pred.set_image(np.zeros((512, 512, 3), np.uint8))
         except Exception as e:  # noqa: BLE001
             print(f"SAM yüklenemedi, MediaPipe kullanılacak: {e}", flush=True)
+    if USE_P3D:
+        from . import p3dmm
+
+        try:
+            p3dmm.warmup(log=lambda s: print(s, flush=True))
+        except Exception as e:  # noqa: BLE001
+            print(f"Pixel3DMM yüklenemedi, bu adım atlanacak: {e}", flush=True)
     # GPU çekirdeklerini ısıt: şablondan üretilmiş sahte görünümlerle kısa bir oturtma
     W = H = 1000
     with torch.no_grad():

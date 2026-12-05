@@ -16,6 +16,11 @@ python-multipart
 hydra-core
 iopath
 tqdm
+# Depth Anything V2 (derinlik ipucu, Apache-2.0)
 transformers
 safetensors
 huggingface-hub
+# Pixel3DMM (normal + UV tahmini, CC BY-NC 4.0); ağırlıkları scripts/download_models.py indirir
+timm>=1.0
+pytorch-lightning>=2.4
+einops

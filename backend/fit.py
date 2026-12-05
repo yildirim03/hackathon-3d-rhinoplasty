@@ -20,13 +20,20 @@ MP_OVAL = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152,
            377, 400, 378, 379, 365, 397, 288, 361, 323, 454]
 MP_NOSE = {168, 6, 197, 195, 5, 4, 129, 98, 97, 2, 326, 327, 358}
 MP_NOSE_ALAR = {129, 98, 327, 358}
+FRONT_ALAR_BOOST = 3.5  # ön görünümde burun kanadı noktalarının ağırlığı (silüet aşaması; 1 = kapalı)
 MP_NOSE_BRIDGE = {6, 197, 195, 5}
 MP_NOSE_PROFILE = {6, 197, 195, 5, 4}
 # 45° görünümde MediaPipe burun ucu/kanat noktaları kendi ortalama şablonuna döner (sentetik testte uzun
 # burunda 13-23 px geride kalıyor, scripts/nose_bench.py). Çapraz görünümde bunlara güvenilmez; kök noktaları kalır.
 MP_NOSE_OBLIQUE_DROP = {197, 195, 5, 4, 129, 98, 97, 2, 326, 327, 358}
-OBLIQUE_NOSE_SCALE = 0.0  # çapraz görünümde bu noktaların ağırlık çarpanı
+OBLIQUE_NOSE_SCALE = 0.15  # çapraz görünümde bu noktaların ağırlık çarpanı. Sentetik: bizim test (SAM+Pixel3DMM,
+# 4 burun) 0 -> 0.83, 0.15 -> 0.79, 1 -> 0.83 mm; scripts/nose_bench.py (2 seed, aşırı uzun burunlar dahil)
+# 0 -> 3.50, 0.15 -> 3.56, 1 -> 4.87 mm
 OBLIQUE_YAW = 20.0
+HEAD_REFINE = True  # yanak/çene/arka kafa kontur düzeltmesi + burun düzeltmesi (backend/head_contour.py)
+NOSE_REFINE = True  # oturtma sonrası yüz noktası + ön kenar ile yerel burun düzeltmesi (backend/nose_fit.py)
+# silüet aşamasında burun sırtı/çıkıntı için ayrı yüz noktası ağırlıkları (kapalı: sentetikte +0.06 mm)
+SIL_LMK_WEIGHTS = False
 MP_INNER_LIP = {13, 14, 78, 308, 80, 81, 82, 87, 88, 95, 178, 191, 310, 311, 312, 317, 318, 324, 402, 415}
 
 
@@ -94,7 +101,15 @@ def _init_pose(flame, lmk2d, K):
     return rvec.ravel(), tvec.ravel()
 
 
-def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_iters=(6, 30),
+SIL_ITERS = (6, 30)  # silüet aşaması: (eşleşme turu, tur başına adım)
+
+
+# ifade: nötr fotoğraf; 30 bileşen/zayıf önsel ifadenin burun şeklini üstlenmesine izin veriyordu
+EXPR_REG = 1e-2
+N_EXPR_FIT = 10
+
+
+def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_iters=None,
         profiles=None, log=print, stages=None, depth_maps=None):
     """views: [{'lmk': (478,3), 'W','H'}]. sil_targets: görünüm başına (N,2) ten/arka plan sınır pikselleri.
     profiles: yüz noktası kullanılmayan profil görünümleri [{'W','H','name','targets','pair'}]; kamera
@@ -102,12 +117,17 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
     depth_maps: görünüm başına sıkı yüz derinlik haritası sözlüğü veya None.
 
     Döndürür: (verts (V,3) np, [Camera] (views + kabul edilen profiller), params, kabul edilen profil adları)."""
+    sil_iters = sil_iters or SIL_ITERS
+    n_expr = n_expr or N_EXPR_FIT
     flame = get_flame()
     dev = flame.device
     mp_list = [int(i) for i in flame.mp_indices]
     lw_base = np.array([_lmk_weight(i) for i in mp_list], dtype=np.float32)
-    lw_sil_base = np.array([_lmk_sil_weight(i) for i in mp_list], dtype=np.float32)
-    lw_over_base = np.array([_lmk_sil_overhang_weight(i) for i in mp_list], dtype=np.float32)
+    if SIL_LMK_WEIGHTS:
+        lw_sil_base = np.array([_lmk_sil_weight(i) for i in mp_list], dtype=np.float32)
+        lw_over_base = np.array([_lmk_sil_overhang_weight(i) for i in mp_list], dtype=np.float32)
+    else:
+        lw_sil_base = lw_over_base = lw_base
     drop = torch.tensor([float(i in MP_NOSE_OBLIQUE_DROP) for i in mp_list], device=dev)
     # görünüm başına çarpan: çapraz görünümlerde güvenilmez burun noktaları zayıflatılır
     view_mul = [1 - (1 - OBLIQUE_NOSE_SCALE) * drop if abs(v.get("info", {}).get("yaw", 0)) > OBLIQUE_YAW
@@ -134,7 +154,7 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
         R0 = cv2.Rodrigues(r)[0]
         cam_c = -R0.T @ t
         yaw_deg = float(np.degrees(np.arctan2(cam_c[0], cam_c[2])))
-        front_boost = np.array([3.5 if (abs(yaw_deg) <= 15.0 and idx in MP_NOSE_ALAR) else 1.0 for idx in mp_list],
+        front_boost = np.array([FRONT_ALAR_BOOST if (abs(yaw_deg) <= 15.0 and idx in MP_NOSE_ALAR) else 1.0 for idx in mp_list],
                                dtype=np.float32)
         lw_views.append(torch.tensor(lw_base, device=dev))
         lw_sil_views.append(torch.tensor(np.where(front_boost > 1.0, front_boost, lw_sil_base), device=dev))
@@ -171,7 +191,7 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
             total = total + (lw_views[i] * view_mul[i] * e).mean()
             if use_contour:
                 total = total + 0.5 * _contour_loss(flame, verts, i, R, project, views[i]["_oval"], scales[i])
-        reg = 2e-4 * shape.pow(2).sum() + 1e-3 * expr.pow(2).sum() + 0.5 * jaw.pow(2).sum()
+        reg = 2e-4 * shape.pow(2).sum() + EXPR_REG * expr.pow(2).sum() + 0.5 * jaw.pow(2).sum()
         return total / nv + reg
 
     t_fit = time.time()
@@ -196,7 +216,8 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
             stages["landmark"] = flame(shape, expr, jaw_vec()).cpu().numpy()
 
     offsets = None
-    cam_info = [dict(W=v["W"], H=v["H"]) for v in views]
+    cam_info = [dict(W=v["W"], H=v["H"], oblique=abs((v.get("info") or {}).get("yaw") or 0.0) > 20,
+                     p3d=v.get("p3d")) for v in views]
     accepted = []
     if sil_targets is not None:
         sil_targets = list(sil_targets)
@@ -259,7 +280,7 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
             R = rodrigues(rvec[i]).cpu().numpy().astype(np.float64)
             K = Ks[i]
             cams.append(Camera(R, tvec[i].cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], ci["W"], ci["H"]))
-        if sil_targets is not None:
+        if sil_targets is not None and HEAD_REFINE:
             by_name = {p["name"]: p for p in profiles or []}
             rear_views = [(cam, by_name[name].get("rear_targets"))
                           for cam, name in zip(cams[nv:], accepted)]
@@ -269,7 +290,7 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
                 " / ".join(f"{value:.2f}" for value in adjustment))
             if stages is not None:
                 stages["contour"] = verts.copy()
-            proposal = refine_nose(verts, flame, cams[:nv], views, MP_NOSE, sil_targets[:nv],
+            proposal = verts if not NOSE_REFINE else refine_nose(verts, flame, cams[:nv], views, MP_NOSE, sil_targets[:nv],
                                    MP_NOSE_OBLIQUE_DROP if OBLIQUE_NOSE_SCALE < 1 else (), OBLIQUE_YAW)
             # Preserve previously accepted profile contours.
             for cam, target in zip(cams[nv:], sil_targets[nv:]):
@@ -290,12 +311,177 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
 
 SIL_RASTER_SIDE = 640
 SIL_FACE_WEIGHT = 0.5  # burun dışı (yanak/çene) silüet ağırlığı
-NOSE_RING_MM = 15.0
-LAP_W1, LAP_W2, DISP_W = 60.0, 600.0, 0.02  # 3 fotoğraflı akış için baz düzgünlük
-LAP_W1_PROFILE, LAP_W2_PROFILE = 60.0, 600.0  # profilde de baz düzgünlük: 6/60 gerçek profillerde burnu
-# buruşturuyordu (kisi1-4 net setleri: sırtta yumru, kolumella/dudak bozulması; sentetik dev_kemer 2.34->2.81 mm)
-DELTA_LR = 8e-4
+NOSE_RING_MM = 10.0  # 15 sentetikte +0.02 mm
+SIL_DELTA_LR = 8e-4  # burun ofseti öğrenme hızı
+# serbest ofset düzenlemesi: (Laplace, bi-Laplace, büyüklük). Büyük şekil değişimi anatomik burun
+# tabanından gelir; serbest ofset yalnız ince ayrıntı içindir ve sıkı tutulur (yana şişmeyi önler).
+SIL_REG = (1000.0, 0.0, 1.0)
+SIL_REV_DIST = 0.14  # ters eşleşme uzaklık sınırı (* ölçek)
+SIL_PROFILE_DIST = 0.16  # profilde ileri eşleşme uzaklık sınırı (* ölçek)
+# çapraz açılarda çıkıntılı burun kenarı eşleşmesi. Kapalı: gerçek fotoğrafta (p2) kenarı yanak/gölgeye
+# bağlayıp burun ucunu 7 mm şişirdi (kapalıyken 1.3 mm); sentetikte 0.40 -> 0.56 mm kötüleştirdi.
+NOSE_OVERHANG = False
+# 90° profil kabul edildiğinde serbest ofset Laplace düzgünlüğünün çarpanı. 0.1 (gevşek) gerçek profillerde
+# burnu buruşturuyordu (sırtta yumru, kolumella/dudak bozulması), bu yüzden profilde de baz düzgünlük.
+# Sentetik (5 foto, gölgeli, 4 burun, ağırlık 0.9): 0.1 -> ort 0.73 mm, 1.0 -> 0.72 mm.
+PROFILE_SIL_REG_SCALE = 1.0
+# Depth Anything V2 ile 45° iç burun-yanak kenarı (backend/depth_cue.py); dış silüet burnu görmediğinde
+DEPTH_CUE = True
 REV_MIN_W = 1.0  # ters eşleşme yalnız burun ve yakın halkasında (tüm yüze açmak burnu kötüleştirdi)
+
+
+# Anatomik burun tabanı: burnun tamamını birlikte hareket ettiren düzgün alanlar (sırt yüksekliği 3 bölge,
+# uç çıkıklığı, uç dikey konumu, burun uzunluğu, genel ölçek, uç ve sırt genişliği). Serbest köşe ofsetleri
+# 45° kenarını burnu yana şişirerek karşılıyordu (büyük burun "normal", normal burun "top" görünüyordu);
+# taban katsayıları iki çapraz görünümü birlikte karşılamak için burnu öne/aşağı uzatır.
+NOSE_BASIS = True
+NOSE_BASIS_REG = 1e-4  # katsayı önseli: NOSE_BASIS_REG * (c / NOSE_BASIS_SIGMA)^2
+NOSE_BASIS_SIGMA = 6.0  # mm
+NOSE_BASIS_SIGMA_W = 1.5  # genişlik alanları (ön görünümde kenar yok, zayıf gözlenir)
+NOSE_BASIS_LR = 0.1  # mm / adım
+NOSE_LMK_OBLIQUE = 0.15  # silüet aşamasında çapraz görünümlerde burun profil noktalarının (MediaPipe) ağırlığı
+
+# Pixel3DMM (backend/p3dmm.py) yoğun ipuçları: piksel başına yüzey normali (FLAME çerçevesi) ve FLAME UV
+# eşleşmesi. Silüet yalnız dış kenarı görür; normal alanı burun sırtındaki kemer/çukur gibi iç şekli,
+# UV eşleşmesi burnun iç bölgesinin görüntüdeki yerini verir. Görünümde 'p3d' yoksa kayıplar devre dışı.
+P3D_NORMAL_W = 0.15  # gölgeli sentetik test (3 foto, 4 burun): 0 -> 0.87 mm, 0.02 -> 0.86, 0.05 -> 0.86, 0.15 -> 0.84
+# UV eşleşmesi yalnız çapraz (45°) görünümlerde ve burunda. Sentetik yer gerçeğiyle ölçülen burun hatası
+# (4 burun ort.): MediaPipe burun noktaları 0° 1.6 mm, 45° 4.2 mm; Pixel3DMM UV 0° 2.9 mm, 45° 3.2-4.4 mm.
+# Önde MediaPipe daha iyi, çaprazda UV biraz daha iyi. Gölgeli sentetik test (3 foto): kapalı 0.87 mm,
+# yalnız normal 0.84, normal + çapraz burun UV 0.81 mm (profil çizgisi 1.07 -> 0.96). Tüm yüze UV: 0.89 mm.
+P3D_UV_W = 0.3
+P3D_STRIDE = 4  # 512 kırpmada örnekleme adımı
+P3D_NOSE_W = 3.0  # burun üçgenlerinin ağırlığı (diğer yüz 1)
+P3D_N_MAX_DEG = 40.0  # model normalinden bu açıdan fazla sapan tahmin pikseli (saç, gölge, kenar) atılır
+P3D_UV_MAX = 0.12  # UV eşleşmesi: güncel modelde izdüşüm hatası bu * ölçekten büyükse atılır
+P3D_UV_OBLIQUE_NOSE = True  # UV yalnız çapraz görünümlerde ve burunda (MediaPipe burnunun zayıf olduğu yer)
+
+
+def _p3d_uv_lookup(flame):
+    """Pixel3DMM FLAME UV düzleminde üçgen rasteri: uv -> (üçgen, barisentrik). Göz çevresi hariç."""
+    if not hasattr(flame, "_p3d_uv"):
+        from . import p3dmm
+        from .raster import rasterize
+
+        uvc = np.load(p3dmm.SRC / "assets" / "flame_uv_coords.npy")
+        valid = np.zeros(len(uvc), bool)
+        valid[np.load(p3dmm.SRC / "assets" / "uv_valid_verty_noEyes_debug.npy")] = True
+        fok = _sil_setup(flame)["allowed_f"] & valid[flame.faces].all(1)
+        fidx = np.nonzero(fok)[0]
+        N = 1024
+        fid, bary, _ = rasterize(uvc * N, np.zeros(len(uvc)), flame.faces[fok], N, N)
+        flame._p3d_uv = (N, np.where(fid >= 0, fidx[np.maximum(fid, 0)], -1), bary)
+    return flame._p3d_uv
+
+
+def _p3d_samples(p3d, key):
+    st = P3D_STRIDE
+    a = p3d[key][st // 2::st, st // 2::st]
+    m = p3d["mask"][st // 2::st, st // 2::st]
+    ys, xs = np.nonzero(m)
+    return a[ys, xs], xs * st + st // 2, ys * st + st // 2
+
+
+def _p3d_uv_corr(p3d, flame):
+    """Sabit yoğun eşleşmeler: (FLAME üçgeni, barisentrik, görüntü pikseli)."""
+    N, fid_uv, bary_uv = _p3d_uv_lookup(flame)
+    uv, xs, ys = _p3d_samples(p3d, "uv_map")
+    iu = np.clip((uv[:, 0] * N).astype(int), 0, N - 1)
+    iv = np.clip((uv[:, 1] * N).astype(int), 0, N - 1)
+    f = fid_uv[iv, iu]
+    ok = f >= 0
+    x0, y0, side = p3d["box"]
+    s = 512 / side
+    px = np.stack([x0 + (xs + 0.5) / s, y0 + (ys + 0.5) / s], 1)
+    return f[ok], bary_uv[iv[ok], iu[ok]].astype(np.float32), px[ok]
+
+
+def _p3d_normal_corr(vnp, flame, cam, p3d, S):
+    """Güncel modeli 512 kırpmaya rasterleyip her örnek pikselde (üçgen, barisentrik, hedef normal, ağırlık).
+    Tahminin genel yön sapması (Pixel3DMM'in baş yönelimi bizimkinden birkaç derece farklı olabilir)
+    yüz geneline Kabsch ile hizalanarak çıkarılır; yalnız yerel şekil farkı kayba kalır."""
+    from .raster import rasterize
+
+    x0, y0, side = p3d["box"]
+    s = 512 / side
+    xy, z = cam.project(vnp)
+    fid, bary, _ = rasterize((xy - [x0, y0]) * s, z, flame.faces, 512, 512)
+    st = P3D_STRIDE
+    fid, bary = fid[st // 2::st, st // 2::st], bary[st // 2::st, st // 2::st]
+    nt = p3d["normals"][st // 2::st, st // 2::st]
+    m = (fid >= 0) & p3d["mask"][st // 2::st, st // 2::st]
+    m[m] = S["allowed_f"][fid[m]]
+    if m.sum() < 50:
+        return None
+    f, b, nt = fid[m], bary[m], nt[m].astype(np.float64)
+    tri = vnp[flame.faces]
+    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    vn = np.zeros_like(vnp)
+    for k in range(3):
+        np.add.at(vn, flame.faces[:, k], fn)
+    nm = (vn[flame.faces[f]] * b[..., None]).sum(1)
+    nm /= np.linalg.norm(nm, axis=1, keepdims=True) + 1e-12
+    U, _, Vt = np.linalg.svd(nt.T @ nm)
+    R = Vt.T @ np.diag([1, 1, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
+    nt = nt @ R.T
+    keep = (nt * nm).sum(1) > np.cos(np.radians(P3D_N_MAX_DEG))
+    w = np.where(S["nose_f_strict"][f], P3D_NOSE_W, 1.0)
+    rot = float(np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))))
+    return f[keep], b[keep].astype(np.float32), nt[keep].astype(np.float32), w[keep].astype(np.float32), rot
+
+
+def _nose_basis(vnp):
+    """vnp: (V,3) m. Döndürür: (K,V,3) m - her alan için 1 birim (en büyük yer değiştirme 1 mm) ve adlar."""
+    from scipy.spatial import cKDTree
+
+    masks = load_masks()
+    P = vnp * 1000.0
+    is_nose = np.zeros(len(P), bool)
+    is_nose[masks["nose"]] = True
+    d_in, _ = cKDTree(P[~is_nose]).query(P)
+    tt = np.clip(d_in / 6.0, 0, 1)
+    b = np.where(is_nose, tt * tt * (3 - 2 * tt), 0.0)
+
+    def ss(e0, e1, x):
+        u = np.clip((x - e0) / (e1 - e0), 0, 1)
+        return u * u * (3 - 2 * u)
+
+    def win(t, c, h):
+        return np.cos(np.clip((t - c) / h, -1, 1) * np.pi / 2) ** 2
+
+    def g(d, s):
+        return np.exp(-0.5 * (d / s) ** 2)
+
+    T, Rt = P[V_NOSE_TIP], P[V_NOSE_ROOT]
+    axis = T - Rt
+    L = max(float(np.linalg.norm(axis)), 1e-6)
+    a = axis / L
+    t = ((P - Rt) @ axis) / (L * L)
+    x_loc = P[:, 0] - (Rt[0] + np.clip(t, 0, 1) * (T[0] - Rt[0]))
+    dT = np.linalg.norm(P - T, axis=1)
+    nd = np.array([0.0, -a[2], a[1]])
+    nd = nd if nd[2] >= 0 else -nd
+    nd /= max(float(np.linalg.norm(nd)), 1e-6)
+    side = np.sign(x_loc)[:, None] * np.array([1.0, 0.0, 0.0])
+    r_tip = np.clip(0.28 * L, 8.5, 13.0)
+    tip_w = b * g(dT, r_tip) * ss(0.25, 0.75, t)
+    fields, names = [], []
+
+    def add(name, f):
+        mx = np.linalg.norm(f, axis=1).max()
+        if mx > 1e-9:
+            fields.append(f / mx)
+            names.append(name)
+
+    for c in (0.25, 0.5, 0.75):
+        add(f"sirt_{c}", (b * win(t, c, 0.3) * g(x_loc, 10.0))[:, None] * nd)
+    add("uc_cikiklik", tip_w[:, None] * np.array([0.0, 0.0, 1.0]))
+    add("uc_dikey", tip_w[:, None] * np.array([0.0, 1.0, 0.0]))
+    add("uzunluk", (b * ss(0.1, 1.0, t))[:, None] * a)
+    add("olcek", b[:, None] * (P - Rt) / L)
+    add("uc_genislik", (b * g(dT, np.clip(0.24 * L, 8.0, 11.5)) * ss(0.5, 4.0, np.abs(x_loc)) * ss(0.55, 0.85, t))[:, None] * side)
+    add("sirt_genislik", (b * win(t, 0.45, 0.42) * ss(0.5, 3.5, np.abs(x_loc)))[:, None] * side)
+    return np.stack(fields) * 0.001, names
 
 
 def _sil_setup(flame):
@@ -402,6 +588,41 @@ def _nose_overhang_corr(vnp, faces, cam: "Camera", S, tg, scale, ctr3d):
             float(min(rows)), float(max(rows)), dirx, float(ctr_px[0, 0]))
 
 
+def nose_edge_gap(verts_np, faces, cam: "Camera", tg, scale=None):
+    """Çapraz/profil görünümde burun bandında (kök..burun altı) fotoğrafın ön kenarı ile modelin ön kenarı
+    arasındaki işaretli fark: (medyan px, en büyük px, medyan mm) ya da None. Pozitif: fotoğraftaki burun
+    modelden daha çıkık (model kısa kalmış)."""
+    from .raster import rasterize
+
+    (tip, root, sub), z3 = cam.project(verts_np[[V_NOSE_TIP, V_NOSE_ROOT, V_SUBNASALE]])
+    ctr, _ = cam.project(verts_np.mean(0)[None])
+    dirx = np.sign(tip[0] - ctr[0, 0])
+    if dirx == 0 or (scale is not None and abs(tip[0] - ctr[0, 0]) < 0.06 * scale):
+        return None
+    s = min(1.0, 1280 / max(cam.W, cam.H))
+    H, W = round(cam.H * s), round(cam.W * s)
+    xy, z = cam.project(verts_np)
+    fid, _, _ = rasterize(xy * s, z, faces, H, W)
+    y0, y1 = sorted([root[1] + 0.2 * (tip[1] - root[1]), sub[1]])
+    gaps = []
+    for y in np.arange(np.ceil(y0), np.floor(y1) + 1):
+        r = int(y * s)
+        if not 0 <= r < H:
+            continue
+        xs = np.nonzero(fid[r] >= 0)[0]
+        c = tg[np.abs(tg[:, 1] - y) < 1.0]
+        c = c[dirx * (c[:, 0] - ctr[0, 0]) > 0]
+        if len(xs) == 0 or len(c) == 0:
+            continue
+        xm = ((xs.max() if dirx > 0 else xs.min()) + 0.5) / s
+        xp = c[np.argmax(dirx * c[:, 0]), 0]
+        gaps.append(dirx * (xp - xm))
+    if len(gaps) < 5:
+        return None
+    g = np.array(gaps)
+    return float(np.median(g)), float(g[np.argmax(np.abs(g))]), float(np.median(g) * z3[0] / cam.f * 1000)
+
+
 def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rvec, tvec, Ks,
                       targets, scales, lw_sil_views, lw_over_views, sil_iters, depth_maps, log, view_mul=None):
     """cam_info: tüm kameralar (ilk nv tanesi yüz noktalı görünümler, sonrakiler profiller)."""
@@ -420,18 +641,47 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
         Xc = X @ R.T + tvec[i]
         uv = Xc[:, :2] / Xc[:, 2:3]
         return uv * Kt_s[i, 0, 0] + Kt_s[i, :2, 2], R
+    if NOSE_BASIS:
+        with torch.no_grad():
+            v_base = flame(shape, expr, jaw_vec()).cpu().numpy().astype(np.float64)
+        B_np, b_names = _nose_basis(v_base)
+        B = torch.tensor(B_np, dtype=torch.float32, device=dev)
+    else:
+        B, b_names = torch.zeros(0, V, 3, device=dev), []
+    coef = torch.zeros(len(b_names), device=dev, requires_grad=True)
+    b_sigma = torch.tensor([NOSE_BASIS_SIGMA_W if "genislik" in n else NOSE_BASIS_SIGMA for n in b_names],
+                           device=dev)
 
     def offsets():
         D = torch.zeros(V, 3, device=dev)
-        return D.index_add(0, S["sel"], delta * S["wsel"][:, None])
+        D = D.index_add(0, S["sel"], delta * S["wsel"][:, None])
+        if len(b_names):
+            D = D + (coef[:, None, None] * B).sum(0)
+        return D
 
+    # çapraz görünümlerde MediaPipe'ın burun profil noktaları şablona yakın kalır (büyük burnu küçük gösterir)
+    obl = torch.tensor([NOSE_LMK_OBLIQUE if int(i) in MP_NOSE_PROFILE else 1.0 for i in flame.mp_indices],
+                       device=dev)
     trees = [cKDTree(t) if t is not None and len(t) > 20 else None for t in sil_targets]
     has_profile = any(c.get("profile") for c in cam_info)
     opt = torch.optim.Adam([
-        {"params": [delta], "lr": DELTA_LR}, {"params": [shape], "lr": 0.01},
+        {"params": [delta], "lr": SIL_DELTA_LR}, {"params": [coef], "lr": NOSE_BASIS_LR},
+        {"params": [shape], "lr": 0.01},
         {"params": [expr], "lr": 0.005}, {"params": [rvec], "lr": 0.001}, {"params": [tvec], "lr": 0.0005}])
     n_pairs = 0
     has_nose_overhang = [False] * len(cam_info)
+    uv_all = [None] * len(cam_info)
+    for i, v in enumerate(cam_info):
+        p3d = v.get("p3d")
+        if P3D_UV_W > 0 and p3d is not None and "uv_map" in p3d:
+            f, b, px = _p3d_uv_corr(p3d, flame)
+            if P3D_UV_OBLIQUE_NOSE:
+                keep = S["nose_f_strict"][f] if v.get("oblique") else np.zeros(len(f), bool)
+                f, b, px = f[keep], b[keep], px[keep]
+            if len(f) >= 50:
+                uv_all[i] = (f, b, px)
+    uv_corr = [None] * len(cam_info)
+    n_corr = [None] * len(cam_info)
     for outer in range(sil_iters[0]):
         # 1) eşleşmeleri güncelle (türevsiz)
         with torch.no_grad():
@@ -458,13 +708,13 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                 px, _ = cam.project(p)
                 dist, j = trees[i].query(px)
                 # profilde çene altı-boyun gibi hedefi olmayan silüet parçaları uzak kenarlara bağlanmasın
-                ok = dist < (0.16 if v.get("profile") else 0.3) * scales[i]
+                ok = dist < (SIL_PROFILE_DIST if v.get("profile") else 0.3) * scales[i]
                 if ok.sum() >= 10:
                     fi, bi, ti, wi = f[ok], b[ok], sil_targets[i][j[ok]], w[ok]
                     px_sel = px[ok]
                     # ters yön: burun çevresindeki her hedef pikseli en yakın model silüet noktasını çeker.
                     dist2, k = cKDTree(px).query(sil_targets[i])
-                    rev = (dist2 < 0.14 * scales[i]) & (w[k] > REV_MIN_W)
+                    rev = (dist2 < SIL_REV_DIST * scales[i]) & (w[k] > REV_MIN_W)
                     if rev.any():
                         k = k[rev]
                         fi = np.concatenate([fi, f[k]])
@@ -472,31 +722,32 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                         ti = np.concatenate([ti, sil_targets[i][rev]])
                         wi = np.concatenate([wi, w[k]])
                         px_sel = np.concatenate([px_sel, px[k]])
-            if not v.get("profile"):
-                over = _nose_overhang_corr(vnp, flame.faces, cam, S, sil_targets[i], scales[i], ctr3d)
-                if over is not None:
-                    fi_n, bi_n, ti_n, wi_n, y_min, y_max, dirx, ctr_x = over
-                    if len(fi) > 0:
-                        keep_sil = ~((wi <= 1.0) & (px_sel[:, 1] >= y_min) & (px_sel[:, 1] <= y_max)
-                                     & (dirx * (px_sel[:, 0] - ctr_x) > 0))
-                        fi, bi, ti, wi = fi[keep_sil], bi[keep_sil], ti[keep_sil], wi[keep_sil]
-                    fi = np.concatenate([fi, fi_n])
-                    bi = np.concatenate([bi, bi_n])
-                    ti = np.concatenate([ti, ti_n])
-                    wi = np.concatenate([wi, wi_n])
+            over = (_nose_overhang_corr(vnp, flame.faces, cam, S, sil_targets[i], scales[i], ctr3d)
+                    if NOSE_OVERHANG and not v.get("profile") else None)
+            if over is not None:
+                fi_n, bi_n, ti_n, wi_n, y_min, y_max, dirx, ctr_x = over
+                if len(fi) > 0:
+                    keep_sil = ~((wi <= 1.0) & (px_sel[:, 1] >= y_min) & (px_sel[:, 1] <= y_max)
+                                 & (dirx * (px_sel[:, 0] - ctr_x) > 0))
+                    fi, bi, ti, wi = fi[keep_sil], bi[keep_sil], ti[keep_sil], wi[keep_sil]
+                fi = np.concatenate([fi, fi_n])
+                bi = np.concatenate([bi, bi_n])
+                ti = np.concatenate([ti, ti_n])
+                wi = np.concatenate([wi, wi_n])
+                has_nose_overhang[i] = True
+            elif (DEPTH_CUE and not v.get("profile") and i < nv and depth_maps is not None
+                  and i < len(depth_maps) and depth_maps[i] is not None):
+                # Burun karşı yanağın içinde kalıyorsa Depth Anything V2 iç burun-yanak düşüşünü kullan
+                over_d = extract_oblique_nose_contour(
+                    depth_maps[i], vnp, flame.faces, S["nose_f_strict"], cam, scales[i], ctr3d,
+                    raster_side=SIL_RASTER_SIDE)
+                if over_d is not None and len(over_d[0]) >= 12:
+                    fi_d, bi_d, ti_d, *_ = over_d
+                    fi = np.concatenate([fi, fi_d])
+                    bi = np.concatenate([bi, bi_d])
+                    ti = np.concatenate([ti, ti_d])
+                    wi = np.concatenate([wi, np.full(len(fi_d), 2.0, dtype=np.float32)])
                     has_nose_overhang[i] = True
-                elif i < nv and depth_maps is not None and i < len(depth_maps) and depth_maps[i] is not None:
-                    # Burun karşı yanağın içinde kalıyorsa Depth Anything V2 iç burun-yanak düşüşünü kullan
-                    over_d = extract_oblique_nose_contour(
-                        depth_maps[i], vnp, flame.faces, S["nose_f_strict"], cam, scales[i], ctr3d,
-                        raster_side=SIL_RASTER_SIDE)
-                    if over_d is not None and len(over_d[0]) >= 12:
-                        fi_d, bi_d, ti_d, *_ = over_d
-                        fi = np.concatenate([fi, fi_d])
-                        bi = np.concatenate([bi, bi_d])
-                        ti = np.concatenate([ti, ti_d])
-                        wi = np.concatenate([wi, np.full(len(fi_d), 2.0, dtype=np.float32)])
-                        has_nose_overhang[i] = True
             if len(fi) < 10:
                 corr.append(None)
                 continue
@@ -504,8 +755,39 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
             corr.append((torch.tensor(fi, device=dev), torch.tensor(bi, dtype=torch.float32, device=dev),
                          torch.tensor(ti, dtype=torch.float32, device=dev),
                          torch.tensor(wi, dtype=torch.float32, device=dev)))
-        lap1 = LAP_W1_PROFILE if has_profile else LAP_W1
-        lap2 = LAP_W2_PROFILE if has_profile else LAP_W2
+        lap1 = SIL_REG[0] * (PROFILE_SIL_REG_SCALE if has_profile else 1.0)
+        lap2 = SIL_REG[1] * (PROFILE_SIL_REG_SCALE if has_profile else 1.0)
+        # Pixel3DMM: normal hedefleri güncel modelin görünürlüğüyle, UV eşleşmelerinin aykırıları güncel
+        # izdüşümle yeniden seçilir
+        p3d_log = []
+        for i, v in enumerate(cam_info):
+            p3d = v.get("p3d")
+            if p3d is None:
+                continue
+            K = Ks[i]
+            cam = Camera(rodrigues(rvec[i].detach()).cpu().numpy().astype(np.float64),
+                         tvec[i].detach().cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], v["W"], v["H"])
+            n_corr[i] = None
+            if P3D_NORMAL_W > 0 and "normals" in p3d:
+                nc = _p3d_normal_corr(vnp, flame, cam, p3d, S)
+                if nc is not None and len(nc[0]) >= 50:
+                    f, b, nt, w, rot = nc
+                    n_corr[i] = (torch.tensor(f, device=dev), torch.tensor(b, device=dev),
+                                 torch.tensor(nt, device=dev), torch.tensor(w, device=dev))
+                    p3d_log.append(f"normal {i}: {len(f)} px, yön düzeltmesi {rot:.1f}°")
+            uv_corr[i] = None
+            if uv_all[i] is not None:
+                f, b, px = uv_all[i]
+                P = (vnp[flame.faces[f]] * b[..., None]).sum(1)
+                q, _ = cam.project(P)
+                ok = np.linalg.norm(q - px, axis=1) < P3D_UV_MAX * scales[i]
+                if ok.sum() >= 50:
+                    w = np.where(S["nose_f_strict"][f[ok]], P3D_NOSE_W, 1.0).astype(np.float32)
+                    uv_corr[i] = (torch.tensor(f[ok], device=dev), torch.tensor(b[ok], device=dev),
+                                  torch.tensor(px[ok], dtype=torch.float32, device=dev), torch.tensor(w, device=dev))
+                    p3d_log.append(f"uv {i}: {int(ok.sum())}/{len(f)}")
+        if p3d_log and outer in (0, sil_iters[0] - 1):
+            log("Pixel3DMM: " + ", ".join(p3d_log))
         # 2) optimizasyon
         for _ in range(sil_iters[1]):
             opt.zero_grad()
@@ -513,12 +795,25 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
             verts = flame(shape, expr, jaw_vec()) + D
             L = flame.landmarks(verts)
             total = 0.0
+            vn = _vertex_normals_t(verts, flame) if any(c is not None for c in n_corr) else None
             for i in range(len(cam_info)):
+                if n_corr[i] is not None:
+                    f, b, nt, w = n_corr[i]
+                    n = (vn[faces_t[f]] * b[..., None]).sum(1)
+                    n = n / (n.norm(dim=1, keepdim=True) + 1e-12)
+                    total = total + P3D_NORMAL_W * (w * (1 - (n * nt).sum(1))).mean()
+                if uv_corr[i] is not None:
+                    f, b, tg, w = uv_corr[i]
+                    P = (verts[faces_t[f]] * b[..., None]).sum(1)
+                    q, _ = proj_s(P, i)
+                    total = total + P3D_UV_W * (w * ((q - tg) / scales[i]).pow(2).sum(1)).mean()
                 if i < nv:
                     p, _ = proj_s(L, i)
                     lw_i = lw_over_views[i] if (has_nose_overhang[i] or has_profile) else lw_sil_views[i]
                     if view_mul is not None:
                         lw_i = lw_i * view_mul[i]
+                    if cam_info[i].get("oblique"):
+                        lw_i = lw_i * obl
                     total = total + (lw_i * ((p - targets[i]) / scales[i]).pow(2).sum(1)).mean()
                 if corr[i] is not None:
                     f, b, tg, w = corr[i]
@@ -526,22 +821,38 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                     q, _ = proj_s(P, i)
                     cw = PROFILE_WEIGHT if cam_info[i].get("profile") else 1.0
                     total = total + cw * (w * ((q - tg) / scales[i]).pow(2).sum(1)).mean()
-            LD = torch.sparse.mm(S["lap"], D)
+            reg = 2e-4 * shape.pow(2).sum() + EXPR_REG * expr.pow(2).sum()
+            Df = D - (coef[:, None, None] * B).sum(0) if len(b_names) else D  # serbest kısım düzenlenir
+            LD = torch.sparse.mm(S["lap"], Df)
             LLD = torch.sparse.mm(S["lap"], LD)
-            reg = 2e-4 * shape.pow(2).sum() + 1e-3 * expr.pow(2).sum()
-            reg = reg + lap1 * LD.pow(2).sum() + lap2 * LLD.pow(2).sum() + DISP_W * D.pow(2).sum()
+            reg = reg + lap1 * LD.pow(2).sum() + lap2 * LLD.pow(2).sum() + SIL_REG[2] * Df.pow(2).sum()
+            reg = reg + NOSE_BASIS_REG * (coef / b_sigma).pow(2).sum()
             loss = total / len(cam_info) + reg
             loss.backward()
             opt.step()
     with torch.no_grad():
         mx = offsets().norm(dim=1).max().item() * 1000
+        vnp = (flame(shape, expr, jaw_vec()) + offsets()).cpu().numpy().astype(np.float64)
     log(f"silüet aşaması: kayıp {loss.item():.5f}, eşleşme {n_pairs}, en büyük burun ofseti {mx:.2f} mm")
+    if len(b_names):
+        log("burun tabanı (mm): " + ", ".join(f"{n} {c:+.1f}" for n, c in zip(b_names, coef.detach().cpu().tolist())))
+    for i, v in enumerate(cam_info):
+        if sil_targets[i] is None or len(sil_targets[i]) < 20:
+            continue
+        K = Ks[i]
+        cam = Camera(rodrigues(rvec[i].detach()).cpu().numpy().astype(np.float64),
+                     tvec[i].detach().cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], v["W"], v["H"])
+        g = nose_edge_gap(vnp, flame.faces, cam, sil_targets[i], scales[i])
+        if g is not None:
+            log(f"burun kenar farkı (görünüm {i}): medyan {g[0]:+.1f} px ({g[2]:+.2f} mm), en büyük {g[1]:+.1f} px")
     return lambda: offsets().detach()
 
 
 # Profil, yüz noktası olmadan hizalanan kamerayla silüet aşamasına katılır.
 PROFILE_IN_GEOMETRY = True
-PROFILE_WEIGHT = 1.5  # sentetik abartılı burunlar (nose_absurd, profilli ort.): 0.9 -> 3.40, 1.5 -> 3.30, 3.0 -> 3.44 mm
+# Sentetik (5 foto, gölgeli, 4 burun, tam düzgünlük): 1.5 -> ort 0.73 mm, 0.9 -> 0.72; gevşek düzgünlükte
+# 3.0 -> 0.85 (profil silüetine aşırı uyup kanca/büyük burnu bozuyor). Abartılı burunlarda 1.5 en iyisi.
+PROFILE_WEIGHT = 1.5
 
 
 def profile_match(verts, cam: "Camera", targets):
@@ -561,6 +872,9 @@ def profile_match(verts, cam: "Camera", targets):
 PROFILE_ICP = (6, 30)  # profil kamera hizalaması: (eşleşme turu, tur başına adım)
 PROFILE_ACCEPT = 0.14  # profil hizalaması: burun dışı (alın/dudak/çene) medyan hatası < bu * ölçek
 PROFILE_NOSE_MAX = 0.22  # büyük kemerli burunlarda bile üst güvenlik sınırı (alakasız foto elenir)
+PROFILE_ICP_W = (1.5, 0.5)  # profil kamera hizalamasında (burun dışı, burun) ağırlıkları
+PROFILE_FACE_MAX = 0.10  # yüz bu kadar kaçarsa burun ne kadar iyi otursa da reddet (yanlış görünüm)
+PROFILE_NOSE_TIGHT = 0.03  # yüz 0.06-0.10 arasındaysa burun silüeti en çok bu kadar sapabilir
 
 
 def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
@@ -635,7 +949,7 @@ def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
         bi_t = torch.tensor(bi[keep], dtype=torch.float32, device=dev)
         tg = torch.tensor(T[j[keep]], dtype=torch.float32, device=dev)
         # kamera hizalamasında alın/dudak/çeneye 1.5, burna 0.5 ağırlık: kemer kamerayı kaydırmasın
-        w_t = torch.tensor(np.where(wi[keep] <= 1.0, 1.5, 0.5), dtype=torch.float32, device=dev)
+        w_t = torch.tensor(np.where(wi[keep] <= 1.0, *PROFILE_ICP_W), dtype=torch.float32, device=dev)
         for _ in range(PROFILE_ICP[1]):
             opt.zero_grad()
             P = (Vt[faces_t[fi_t]] * bi_t[..., None]).sum(1)
@@ -644,9 +958,14 @@ def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
             opt.step()
     m = match()
     med_face, med_nose = (m[5], m[6]) if m is not None else (np.inf, np.inf)
-    ok = (med_face < PROFILE_ACCEPT * sc) and (med_nose < PROFILE_NOSE_MAX * sc)
-    log(f"{pr['name']}: profil hizalaması yüz {med_face:.1f} px (eşik {PROFILE_ACCEPT * sc:.1f}), "
-        f"burun {med_nose:.1f} px (üst {PROFILE_NOSE_MAX * sc:.1f}) -> {'kullanılıyor' if ok else 'atlandı'}")
+    # Kabul: yüz (alın/dudak/çene) iyi oturuyorsa burun yalnız üst sınırla denetlenir (kemerli burun);
+    # gerçek videoda saç/boyun yüzden ötürü yüz kenarı biraz kaçsa da burun sıkı oturuyorsa kabul.
+    face_ok = med_face < PROFILE_ACCEPT * sc
+    nose_ok = med_face < PROFILE_FACE_MAX * sc and med_nose < PROFILE_NOSE_TIGHT * sc
+    ok = (face_ok or nose_ok) and med_nose < PROFILE_NOSE_MAX * sc
+    log(f"{pr['name']}: profil hizalaması yüz {med_face:.1f} px (eşik {PROFILE_ACCEPT * sc:.1f}, "
+        f"üst {PROFILE_FACE_MAX * sc:.1f}), burun {med_nose:.1f} px (sıkı {PROFILE_NOSE_TIGHT * sc:.1f}, "
+        f"üst {PROFILE_NOSE_MAX * sc:.1f}) -> {'kullanılıyor' if ok else 'atlandı'}")
     if not ok:
         return None
     return r.detach().cpu().numpy(), t.detach().cpu().numpy(), K, sc
