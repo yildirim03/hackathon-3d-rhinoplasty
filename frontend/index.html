@@ -3,46 +3,128 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>3D Burun Simülasyonu</title>
+  <title>Pro Sicht · 3D Burun Simülasyonu</title>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
   <header class="top">
-    <h1>3D Burun Simülasyonu</h1>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <h1>3D Burun Simülasyonu</h1>
+        <small>Marmara YZ Hackathonu · Pro Sicht</small>
+      </div>
+    </div>
+
     <form id="upload" class="upload">
-      <label class="drop">
+      <label class="drop" title="Ön, sağ çapraz, sol çapraz (en az 3 fotoğraf) ve isteğe bağlı profil/video">
         <input id="files" type="file" accept="image/*,video/*" multiple />
         <span id="dropText">Fotoğrafları ve videoyu seç ya da buraya bırak (en az 3 fotoğraf)</span>
       </label>
+      <div id="thumbs" class="thumbs" aria-live="polite"></div>
       <select id="person" aria-label="Kişi">
-        <option value="p1">Kişi 1</option><option value="p2">Kişi 2</option><option value="p3">Kişi 3</option>
+        <option value="p1">Kişi 1 (Zorunlu)</option>
+        <option value="p2">Kişi 2 (+5)</option>
+        <option value="p3">Kişi 3 (+5)</option>
       </select>
-      <button id="go" type="submit">Modeli oluştur</button>
-      <span id="timer" class="timer">00:00.0</span>
+      <select id="pipeline" aria-label="Pipeline">
+        <option value="v2">v2 (Önerilen)</option>
+        <option value="v3">v3 (+Video)</option>
+        <option value="v1">v1 (3 Foto)</option>
+        <option value="v0">v0 (Yedek)</option>
+      </select>
+      <button id="go" type="submit" class="btn-primary">Modeli Oluştur</button>
+      <span id="timer" class="timer" title="Yüklemeden modele geçen süre (F18)">00:00.0</span>
     </form>
   </header>
 
   <main class="app">
     <aside class="tools">
       <div class="tools-head">
-        <h2>Burun araçları</h2>
-        <div class="row"><button id="undo" type="button">Geri al</button><button id="reset" type="button">Sıfırla</button></div>
+        <div>
+          <h2>Burun Araçları</h2>
+          <small id="activeToolCount">Değişiklik yok</small>
+        </div>
+        <div class="row">
+          <button id="undo" type="button" class="btn-sm" title="Geri al (Ctrl/Cmd+Z)">↶</button>
+          <button id="redo" type="button" class="btn-sm" title="İleri al (Ctrl/Cmd+Y)">↷</button>
+          <button id="reset" type="button" class="btn-sm danger" title="Tümünü sıfırla">Sıfırla</button>
+        </div>
       </div>
-      <div id="sliders"></div>
+      <label class="auto-cam">
+        <input id="autoCam" type="checkbox" checked />
+        <span>Araç seçilince referans açıya dön (F7)</span>
+      </label>
+      <div id="sliders" class="sliders-wrap"></div>
     </aside>
 
     <section class="stage">
-      <div id="viewer" class="viewer"></div>
-      <p id="status" class="status">Henüz fotoğraf yüklenmedi. Yer tutucu kafa gösteriliyor.</p>
+      <div class="stage-bar">
+        <div class="seg" id="modeSwitch" role="group" aria-label="Karşılaştırma modu">
+          <button type="button" data-mode="single">Düzenle</button>
+          <button type="button" data-mode="side-by-side">Yan Yana (F8)</button>
+          <button type="button" data-mode="curtain" class="active">Perde (F9)</button>
+        </div>
+
+        <div class="stage-actions">
+          <button type="button" id="btnPhotoCompare" class="btn-sm">Fotoğrafla Karşılaştır</button>
+          <button type="button" id="btnMeasure" class="btn-sm">Ölçüm (F15)</button>
+          <button type="button" id="btnDiff" class="btn-sm">Fark (F16)</button>
+          <div class="export-wrap">
+            <button type="button" id="btnExportMenu" class="btn-sm accent">Dışa Aktar ▾</button>
+            <div id="exportMenu" class="export-menu" hidden>
+              <button type="button" data-exp="orig-glb">Orijinal Model (.glb)</button>
+              <button type="button" data-exp="edited-glb">Düzenlenmiş Model (.glb)</button>
+              <button type="button" data-exp="json">Değişiklik Listesi (changes.json)</button>
+              <hr />
+              <button type="button" data-exp="png-pafta">6 Görünüm PNG Pafta (F17)</button>
+              <button type="button" data-exp="pdf-pafta">6 Görünüm PDF Yazdır (F17)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="viewer-wrap">
+        <div id="viewer" class="viewer"></div>
+
+        <span id="tagBefore" class="stage-pill is-before">ÖNCESİ</span>
+        <span id="tagAfter" class="stage-pill is-after">SONRASI</span>
+        <div id="sideSeam" class="side-seam" hidden></div>
+        <div id="curtainHandle" class="curtain-handle" role="slider" aria-label="Perde ayırıcı" aria-valuenow="50" tabindex="0">
+          <div class="curtain-knob">⇄</div>
+        </div>
+
+        <div id="diffLegend" class="diff-legend" hidden>
+          <span>−4 mm</span><i class="diff-bar"></i><span>+4 mm</span>
+          <b id="diffMax">Max Δ: 0.00 mm</b>
+        </div>
+
+        <svg id="measureSvg" class="measure-svg" hidden></svg>
+        <div id="measureCard" class="measure-card" hidden></div>
+
+        <div class="viewer-hint">Sürükle: Döndür · Tekerlek: Yakınlaştır · <kbd>Boşluk</kbd>: Öncesini Gör</div>
+      </div>
+
+      <p id="status" class="status">Henüz fotoğraf yüklenmedi. Şablon kafa gösteriliyor.</p>
       <nav id="views" class="views" aria-label="Standart görünümler"></nav>
     </section>
 
     <aside class="info">
-      <h2>Model</h2>
-      <dl id="meta"></dl>
-      <h2>Uyarılar</h2>
+      <h2>Model Özeti</h2>
+      <dl id="meta">
+        <dt>Durum</dt><dd>Şablon</dd>
+      </dl>
+      <h2>Benzerlik</h2>
+      <dl id="sim">
+        <dt>Ön / ±45°</dt><dd>Fotoğraf bekleniyor</dd>
+      </dl>
+      <h2>Uyarılar (F2)</h2>
       <ul id="warnings"><li>Yok</li></ul>
-      <button id="exportJson" type="button">Değişiklikleri indir (JSON)</button>
+      <div class="info-actions">
+        <button id="exportJson" type="button" class="btn-sm full">Değişiklikleri İndir (changes.json)</button>
+        <button id="exportGlb" type="button" class="btn-sm full">Düzenlenmiş Modeli İndir (.glb)</button>
+        <button id="exportPafta" type="button" class="btn-sm full">6 Görünüm Pafta (PNG)</button>
+      </div>
     </aside>
   </main>
 

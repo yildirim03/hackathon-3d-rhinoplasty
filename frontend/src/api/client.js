@@ -9,7 +9,18 @@ export async function template() {
   return r.json();
 }
 
-export async function reconstruct(files, person = 'p1', pipeline = 'v0') {
+export async function fetchLandmarks(url) {
+  if (!url) return null;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function reconstruct(files, person = 'p1', pipeline = 'v2') {
   const fd = new FormData();
   for (const f of files) {
     if (f.type.startsWith('video/')) fd.append('video', f);
