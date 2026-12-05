@@ -114,7 +114,9 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
     info = {}
     if lmk is None:
         if expected in ("right90", "left90"):
-            return [], info  # tam profilde yüz noktaları bulunamayabilir; profil yalnız silüetiyle kullanılır
+            # tam profilde yüz noktaları bulunamayabilir; profil yalnız silüetiyle kullanılır
+            _check_occlusion(img, None, expected, warnings, info)
+            return warnings, info
         return ["Bu fotoğrafta yüz bulunamadı. Yüzünüz kadrajda ve iyi aydınlatılmış olmalı."], info
     H, W = img.shape[:2]
     x0, y0 = lmk[:, :2].min(0)
@@ -142,7 +144,56 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
         warnings.append("Çapraz fotoğrafta baş yaklaşık 45° dönük olmalı.")
     if expected in ("right90", "left90") and abs(yaw) < 55:
         warnings.append("Profil fotoğrafında baş yaklaşık 90° yana dönük olmalı.")
+    _check_occlusion(img, lmk, expected, warnings, info)
     return warnings, info
+
+
+# Alt burun (uç, kanatlar, delikler, kolumella) ve dudak noktaları. Burun kökü/sırtı alınmaz: gözlük
+# çerçevesi orada "diğer" sınıfına düşer ama burun şeklini bozmaz.
+_OCC_IDS = [1, 2, 4, 5, 19, 94, 97, 98, 326, 327, 48, 278, 64, 294, 102, 331, 129, 358, 49, 279, 115, 344,
+            220, 440, 45, 275,
+            0, 13, 14, 17, 37, 267, 39, 269, 40, 270, 61, 291, 78, 308, 80, 310, 81, 311, 82, 312, 84, 314,
+            87, 317, 88, 318, 91, 321, 95, 324, 146, 375, 178, 402, 181, 405, 185, 409, 191, 415]
+_SEG_OTHER, _SEG_CLOTHES = 5, 4
+# Ölçüm (6 kişi, 17 ön/çapraz fotoğraf): temiz fotoğraflarda en çok 0.09; ağzında kutu/elinde kutu
+# olan çapraz/ön fotoğraflarda 0.50–0.94.
+OCCLUSION_BLOCK = 0.30
+# Profilde yüz noktası yok: yüz teni kutusu içinde "diğer" (kutu, telefon) pikseli / yüz teni pikseli.
+# Temiz gerçek profiller <= 0.005; elinde kutuyla içen profil 0.058.
+PROFILE_OTHER_BLOCK = 0.03
+OCCLUDED_MSG = ("Burun veya ağız önünde el ya da bir cisim var (ör. içecek kutusu). Burun şekli ve dokusu "
+                "doğru çıkmaz; yüzünüz açıkta olacak şekilde tekrar çekin.")
+
+
+def _check_occlusion(img, lmk, expected, warnings, info):
+    """Burun/ağız önündeki el, kutu vb. engeli; info['blocked']=True ise fotoğraf kullanılmamalı."""
+    try:
+        seg = segment(img)
+    except Exception:  # noqa: BLE001 - segmentasyon yoksa kontrol atlanır, model yine üretilir
+        return
+    H, W = seg.shape
+    if lmk is not None:
+        xy = np.clip(np.rint(lmk[_OCC_IDS, :2]).astype(int), 0, [W - 1, H - 1])
+        c = seg[xy[:, 1], xy[:, 0]]
+        frac = float(np.isin(c, (SEG_BODY, _SEG_CLOTHES, _SEG_OTHER)).mean())
+        info["occlusion"] = round(frac, 3)
+        blocked = frac >= OCCLUSION_BLOCK
+    elif expected in ("right90", "left90"):
+        ys, xs = np.nonzero(seg == SEG_FACE)
+        if len(xs) < 500:
+            return
+        x0, x1 = np.percentile(xs, [1, 99])
+        y0, y1 = np.percentile(ys, [1, 99])
+        w, h = x1 - x0, y1 - y0
+        box = seg[int(max(y0, 0)):int(y1 + 0.1 * h), int(max(x0 - 0.15 * w, 0)):int(x1 + 0.15 * w)]
+        frac = float((box == _SEG_OTHER).sum() / max((box == SEG_FACE).sum(), 1))
+        info["occlusion"] = round(frac, 3)
+        blocked = frac >= PROFILE_OTHER_BLOCK
+    else:
+        return
+    if blocked:
+        info["blocked"] = True
+        warnings.insert(0, OCCLUDED_MSG)
 
 
 def analyze(data: bytes, expected: str):

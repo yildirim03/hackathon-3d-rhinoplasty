@@ -590,6 +590,18 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
 
     _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log)
 
+    # Göz küresi yalnız en önden bakan kameradan: kişi her fotoğrafta kameraya bakıyor, FLAME göz küresi ise
+    # hep düz ileri bakıyor. 45° fotoğraflar küre önüne beyaz sklerayı, ön fotoğraf irisi yansıtıyordu;
+    # harmanlama irisi süt beyazı/griye çeviriyordu (p1, batu).
+    eye_tx = region == 2
+    if eye_tx.any() and len(cams) > 1:
+        c0 = verts.mean(0)
+        fz = [((cam.center() - c0) / (np.linalg.norm(cam.center() - c0) + 1e-12))[2] for cam in cams]
+        front = int(np.argmax(fz))
+        for vi in range(len(cams)):
+            if vi != front:
+                ws[vi] = np.where(eye_tx, 0.0, ws[vi]).astype(np.float32)
+
     Wsum = np.sum(ws, 0)
     C = _multiband(cols, ws, valid)
     C = _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region)

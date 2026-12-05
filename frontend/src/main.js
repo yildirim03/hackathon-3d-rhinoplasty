@@ -83,6 +83,7 @@ async function setFile(slot, el, file) {
   previews[slot.id] = URL.createObjectURL(file);
   el.querySelector(".slot-body").innerHTML = `<img src="${previews[slot.id]}" alt="${slot.title}">`;
   delete yaws[slot.id];
+  el._blocked = false;
   const msg = el.querySelector(".slot-msg");
   msg.className = "slot-msg";
   msg.textContent = "Kontrol ediliyor…";
@@ -93,8 +94,10 @@ async function setFile(slot, el, file) {
     const r = await (await fetch(`/api/check?kind=${slot.id}`, { method: "POST", body: fd })).json();
     if (files[slot.id] !== file) return;
     el._warnings = r.warnings;
+    el._blocked = !!r.blocked; // burun/ağız önü kapalı: zorunlu açıda model üretilmez
     if (r.ok && r.info && typeof r.info.yaw === "number") yaws[slot.id] = r.info.yaw;
     showSlotState(el);
+    updateBuildButton();
   } catch {
     msg.textContent = "Kontrol yapılamadı (sunucu kapalı olabilir).";
   }
@@ -135,7 +138,8 @@ function checkDirections() {
 }
 
 function updateBuildButton() {
-  $("#btn-build").disabled = !(videoFile || SLOTS.filter((s) => s.req).every((s) => files[s.id]));
+  const blocked = [...document.querySelectorAll(".slot")].some((el) => el._blocked && SLOTS.find((s) => s.id === el._id)?.req);
+  $("#btn-build").disabled = blocked || !(videoFile || SLOTS.filter((s) => s.req).every((s) => files[s.id]));
 }
 
 // ---------- Toplu yükleme: açı otomatik bulunur, video eksik açıları tamamlar ----------
@@ -476,6 +480,7 @@ function resetUploads() {
     el.classList.remove("filled", "ok", "bad");
     el._warnings = null;
     el._dirWarn = null;
+    el._blocked = false;
     el.querySelector(".slot-body").innerHTML = poseSvg(s.yaw);
     el.querySelector(".slot-msg").className = "slot-msg";
     el.querySelector(".slot-msg").textContent = "";

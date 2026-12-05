@@ -74,7 +74,8 @@ async def check(kind: str, file: UploadFile = File(...)):
             img, lmk, warns, info = analyze(data, kind)
     except Exception:
         return {"ok": False, "warnings": ["Fotoğraf açılamadı. JPG ya da PNG yükleyin."]}
-    return {"ok": lmk is not None or info.get("pose") in ("right90", "left90"), "warnings": warns, "info": info}
+    return {"ok": lmk is not None or info.get("pose") in ("right90", "left90"), "warnings": warns, "info": info,
+            "blocked": bool(info.get("blocked"))}
 
 
 @app.post("/api/jobs")

@@ -175,6 +175,17 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
             log(f"video {name} karesi: {warns}")
         elif warns:
             warnings[name] = warns
+        if info.get("blocked"):
+            # burun/ağız önünde el veya cisim: zorunlu fotoğrafta model kişiye benzemez, üretme.
+            # Profil isteğe bağlı olduğu için yalnız atlanır; video karesi otomatik seçildiğinden ve
+            # hatalı ret 10 dk'lık testi boşa çıkaracağından video karelerinde yalnız günlüğe yazılır.
+            if name in OPTIONAL:
+                warnings.setdefault(name, []).append("Bu profil fotoğrafı kullanılmadı.")
+                continue
+            if name not in from_video:
+                raise ValueError(f"{LABELS[name]} fotoğrafında burun veya ağız önünde el ya da bir cisim var. "
+                                 "Yüzünüz açıkta olacak şekilde tekrar çekin.")
+            log(f"video {name} karesinde burun/ağız önü kapalı görünüyor (oran {info.get('occlusion')})")
         if name in OPTIONAL:
             # profil: tam profilde yüz noktaları güvenilmez, yalnız silüeti kullanılır. Ama MediaPipe yüzü
             # bulup belirgin biçimde profilden az dönük ölçerse (ör. yanlış yuvaya konmuş çapraz/ön
