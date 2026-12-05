@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from .config import RUNS
+from .head_contour import rear_skin_outline
 from .fit import fit, get_flame, profile_match, silhouette_targets
 from .landmarks import SEG_HAIR, analyze, head_mask, segment
 from .texture import bake, export_glb
@@ -171,7 +172,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
             skip_profile(name)
             continue
         profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=silhouette_targets(sg, o),
-                             pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
+                             rear_targets=rear_skin_outline(sg, o[0]), pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
     verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, log=log)
     # profiller geometriye katılır ama dokuya katılmaz: kulak/yan yüz geometrisi fotoğraftan oturtulmadığı
     # için profil dokusu kulakta çift görüntü yapıyor (sentetik testte görüldü)

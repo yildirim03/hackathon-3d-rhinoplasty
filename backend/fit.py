@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 import torch
 
+from .raster import model_silhouette
+from .head_contour import refine_head
 from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import FLAME, load_masks, rodrigues
 
@@ -220,16 +222,24 @@ def fit(views, n_shape=120, n_expr=30, iters=(80, 350), sil_targets=None, sil_it
         verts = flame(shape, expr, jaw)
         if offsets is not None:
             verts = verts + offsets()
-        L = flame.landmarks(verts).cpu().numpy()
         verts = verts.cpu().numpy()
         cams = []
         for i, ci in enumerate(cam_info):
             R = rodrigues(rvec[i]).cpu().numpy().astype(np.float64)
             K = Ks[i]
             cams.append(Camera(R, tvec[i].cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], ci["W"], ci["H"]))
-            if i < nv:  # hata raporu (piksel)
-                p, _ = cams[-1].project(L)
-                views[i]["reproj_px"] = float(np.linalg.norm(p - targets[i].cpu().numpy(), axis=1).mean())
+        if sil_targets is not None:
+            by_name = {p["name"]: p for p in profiles or []}
+            rear_views = [(cam, by_name[name].get("rear_targets"))
+                          for cam, name in zip(cams[nv:], accepted)]
+            verts, adjustment = refine_head(verts, flame.v_template.cpu().numpy(), flame.faces,
+                                            load_masks(), zip(cams[:nv], sil_targets), rear_views)
+            log("Kontur düzeltmesi (mm), yanak / çene / arka: " +
+                " / ".join(f"{value:.2f}" for value in adjustment))
+        L = flame.landmarks(torch.as_tensor(verts, device=dev)).cpu().numpy()
+        for i, cam in enumerate(cams[:nv]):
+            p, _ = cam.project(L)
+            views[i]["reproj_px"] = float(np.linalg.norm(p - targets[i].cpu().numpy(), axis=1).mean())
     params = dict(shape=shape.detach().cpu().numpy().tolist(), expr=expr.detach().cpu().numpy().tolist(),
                   jaw=jaw.detach().cpu().numpy().tolist())
     return verts, cams, params, accepted
@@ -345,24 +355,6 @@ def _nose_overhang_corr(vnp, faces, cam: "Camera", S, tg, scale, ctr3d):
             float(min(rows)), float(max(rows)), dirx, float(ctr_px[0, 0]))
 
 
-def _model_silhouette(verts_np, faces, cam: "Camera", allowed_f, face_w, raster_side=SIL_RASTER_SIDE):
-    """Modelin dış silüet pikselleri: (üçgen, barisentrik, ağırlık)."""
-    from .raster import rasterize
-
-    s = raster_side / max(cam.W, cam.H)
-    H, W = round(cam.H * s), round(cam.W * s)
-    xy, z = cam.project(verts_np)
-    fid, bary, _ = rasterize(xy * s, z, faces, H, W)
-    m = (fid >= 0).astype(np.uint8)
-    edge = (m > 0) & (cv2.erode(m, np.ones((3, 3), np.uint8)) == 0)
-    ys, xs = np.nonzero(edge)
-    f = fid[ys, xs]
-    ok = allowed_f[f]
-    f, b = f[ok], bary[ys[ok], xs[ok]]
-    w = face_w[f]
-    return f, b, w
-
-
 def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rvec, tvec, Ks,
                       project, targets, scales, lw, lw_over, sil_iters, log):
     """cam_info: tüm kameralar (ilk nv tanesi yüz noktalı görünümler, sonrakiler profiller)."""
@@ -400,7 +392,7 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
             K = Ks[i]
             cam = Camera(rodrigues(rvec[i].detach()).cpu().numpy().astype(np.float64),
                          tvec[i].detach().cpu().numpy().astype(np.float64), K[0, 0], K[0, 2], K[1, 2], v["W"], v["H"])
-            f, b, w = _model_silhouette(vnp, flame.faces, cam, S["allowed_f"], S["nose_f"])
+            f, b, w = model_silhouette(vnp, flame.faces, cam, S["allowed_f"], S["nose_f"])
             fi = np.empty(0, dtype=np.int64)
             bi = np.empty((0, 3), dtype=np.float32)
             ti = np.empty((0, 2), dtype=np.float64)
@@ -489,7 +481,7 @@ def profile_match(verts, cam: "Camera", targets):
     from scipy.spatial import cKDTree
 
     S = _sil_setup(get_flame())
-    fi, bi, wi = _model_silhouette(verts, get_flame().faces, cam, S["allowed_f"], S["nose_f"])
+    fi, bi, wi = model_silhouette(verts, get_flame().faces, cam, S["allowed_f"], S["nose_f"])
     nose = wi > 1.0
     if nose.sum() < 10:
         return None
@@ -554,7 +546,7 @@ def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
     def match():
         cam = Camera(rodrigues(r.detach()).cpu().numpy().astype(np.float64),
                      t.detach().cpu().numpy().astype(np.float64), f, W / 2, H / 2, W, H)
-        fi, bi, wi = _model_silhouette(vnp, flame.faces, cam, S["allowed_f"], S["nose_f"], raster_side=420)
+        fi, bi, wi = model_silhouette(vnp, flame.faces, cam, S["allowed_f"], S["nose_f"], raster_side=420)
         if len(fi) < 30:
             return None
         px, _ = cam.project((vnp[flame.faces[fi]] * bi[..., None]).sum(1))
