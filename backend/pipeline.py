@@ -123,10 +123,15 @@ def _orient_video_profiles(files, views, from_video, log):
 
 
 def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
-        use_silhouette=True, use_sam=True, debug=False):
+        use_silhouette=True, use_sam=True, debug=False, nose_checkpoint=None):
     """files: ad -> bayt. Döndürür: sonuç sözlüğü (meta.json içeriği)."""
     t0 = time.time()
     timings = {}
+    nose_model = None
+    if nose_checkpoint is not None:
+        from .learned_nose import load_checkpoint
+
+        nose_model = load_checkpoint(nose_checkpoint)
     run_id = run_id or uuid.uuid4().hex[:10]
     out = RUNS / run_id
     out.mkdir(parents=True, exist_ok=True)
@@ -237,6 +242,34 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     # için profil dokusu kulakta çift görüntü yapıyor (sentetik testte görüldü)
     prof_cams = dict(zip(accepted, cams[len(views):]))
     cams = cams[:len(views)]
+    nose_refinement = None
+    if nose_model is not None:
+        from .flame import load_masks
+        from .learned_nose import predict_nose
+
+        angle_images = {**dict(zip(names, images)), **dict(zip(prof_names, prof_imgs))}
+        angle_cams = {**dict(zip(names, cams)), **prof_cams}
+        candidate = predict_nose(nose_model, verts, flame.faces, load_masks(), angle_images, angle_cams)
+        valid = bool(np.isfinite(candidate).all())
+        rejected = []
+        for pr in profiles if valid else ():
+            if pr["name"] not in prof_cams:
+                continue
+            cam = prof_cams[pr["name"]]
+            before = profile_match(verts, cam, pr["targets"])
+            after = profile_match(candidate, cam, pr["targets"])
+            if before is not None and (after is None or after[1] > before[1] + .25):
+                rejected.append(pr["name"])
+        applied = valid and not rejected
+        if applied:
+            verts = candidate
+            with torch.no_grad():
+                landmarks = flame.landmarks(torch.as_tensor(verts, device=flame.device)).cpu().numpy()
+            for view, cam in zip(views, cams):
+                expected = view["lmk"][flame.mp_indices, :2]
+                view["reproj_px"] = float(np.linalg.norm(cam.project(landmarks)[0] - expected, axis=1).mean())
+        nose_refinement = {"applied": applied, "rejected_profiles": rejected}
+        log(f"Eğitilmiş burun düzeltmesi: {nose_refinement}")
     profile_fit = {}
     for pr in profiles:
         if pr["name"] not in accepted:
@@ -309,6 +342,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         params=params,
         cameras={**{n: c.to_dict() for n, c in zip(names, cams)}, **{n: c.to_dict() for n, c in prof_cams.items()}},
     )
+    if nose_refinement is not None:
+        meta["nose_refinement"] = nose_refinement
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     progress("Hazır", 1.0)
     log(f"[{run_id}] süreler: {meta['timings']}")
