@@ -642,6 +642,7 @@ HAIR_CAP_LUM = (0.075, 0.16)
 HAIR_CAP_TONE = 0.55  # kişinin saç tonunun temsili kahveye çekilme oranı (koyu saçın tonu açılınca mora kayıyordu)
 EAR_TINT = (1.03, 0.97, 0.95)  # kulak: yüz teni ortancası, hafif pembe
 HAIR_CAP_LINE_MM = 16.0  # başlık yüz haritasına kafa derisi sınırından bu kadar iner (yumuşak)
+EAR_SOFT_ITERS = 1  # kulak kökü geçişi: kulak ağırlığının köşe komşuluğunda yayılma adımı
 HAIR_CAP_SMOOTH = 10  # saç çizgisi köşe komşuluğu yumuşatma adımı (sert ense çizgisi olmasın)
 
 
@@ -1029,9 +1030,20 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         out = out * (1.0 - k) + np.minimum(out, dark) * k
 
     # kulak: herkeste aynı düzgün kulak, kişinin yüz teni renginde (ışık/gölgeyi görüntüleyici verir)
-    ear_m = np.zeros(valid.shape, bool)
-    ear_m[valid] = ear_tx
-    out[ear_m] = (skin_global * np.array(EAR_TINT, np.float32))[None, :]
+    # Kulak kökünde keskin dikiş olmasın: kulak ağırlığı köşe komşuluğunda birkaç adım yayılır, kulak rengi ve
+    # saç başlığı bu yumuşak ağırlıkla karışır (kulak içi tam kulak rengi)
+    _me = load_masks()
+    ear_v = np.zeros(reg["n_verts"], np.float64)
+    ear_v[np.r_[_me["left_ear"], _me["right_ear"]]] = 1.0
+    _adj, _deg = reg["full_adj"], np.maximum(reg["full_deg"], 1.0)
+    for _ in range(EAR_SOFT_ITERS):
+        ear_v = np.maximum(ear_v, 0.5 * ear_v + 0.5 * (_adj @ ear_v) / _deg)
+    ear_w = np.maximum(ear_tx.astype(np.float32),
+                       _smoothstep(0.4, 1.0, (ear_v[reg["tv"]] * B).sum(1)).astype(np.float32))
+    ear_k = np.zeros(valid.shape, np.float32)
+    ear_k[valid] = ear_w
+    ear_col = (skin_global * np.array(EAR_TINT, np.float32))[None, None, :]
+    out = out * (1.0 - ear_k[..., None]) + ear_col * ear_k[..., None]
 
     if HAIR_CAP:
         hair_rgb = hair_palette[1] if hair_palette is not None else hair_color
@@ -1063,7 +1075,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         cap_v = np.maximum(cap_v, line_v)
         for _ in range(HAIR_CAP_SMOOTH):
             cap_v = 0.5 * cap_v + 0.5 * (adj @ cap_v) / deg
-        cap_k = np.clip((cap_v[tvv] * B).sum(1) * 1.4 * ~ear_tx * (1.0 - (region == 2)), 0.0, 1.0).astype(np.float32)
+        cap_k = np.clip((cap_v[tvv] * B).sum(1) * 1.4 * (1.0 - ear_w) * (1.0 - (region == 2)), 0.0, 1.0).astype(np.float32)
         cap = np.zeros_like(out)
         cap[valid] = _hair_cap(P, N, hair_rgb)
         k = np.zeros(valid.shape, np.float32)
