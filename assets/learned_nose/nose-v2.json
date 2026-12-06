@@ -1,0 +1,133 @@
+{
+  "version": 2,
+  "checkpoint_sha256": "e02dc8d18838888febaad172aa02a65b101ee108640e1cfa174f427839be6bcc",
+  "model": {
+    "parameters": 55827,
+    "local_fields": 7,
+    "selected": "expanded_synthetic_pretraining"
+  },
+  "training": {
+    "device": "Apple MPS",
+    "synthetic_identities": 320,
+    "epochs": 40,
+    "results": {
+      "source": "procedural FLAME renders",
+      "counts": {
+        "train": 1920,
+        "val": 72,
+        "test": 120
+      },
+      "parameters": 55827,
+      "validation_mm": 0.36,
+      "three_views": {
+        "baseline_mm": 1.073,
+        "model_mm": 0.399
+      },
+      "with_profiles_when_available": {
+        "baseline_mm": 1.073,
+        "model_mm": 0.391
+      }
+    }
+  },
+  "production_fit_adaptation": {
+    "included_in_final_checkpoint": false,
+    "epochs": 28,
+    "results": {
+      "source": "registered pairs",
+      "counts": {
+        "train": 28,
+        "val": 8,
+        "test": 8
+      },
+      "parameters": 55827,
+      "validation_mm": 2.333,
+      "three_views": {
+        "baseline_mm": 3.077,
+        "model_mm": 2.561
+      },
+      "with_profiles_when_available": {
+        "baseline_mm": 3.077,
+        "model_mm": 2.564
+      }
+    },
+    "selection_split": "validation",
+    "pretrained": [
+      [
+        2.824,
+        1.979
+      ],
+      [
+        2.766,
+        1.602
+      ]
+    ],
+    "adapted": [
+      [
+        2.824,
+        1.979
+      ],
+      [
+        2.789,
+        1.796
+      ]
+    ]
+  },
+  "separate_holdout": {
+    "subjects": 8,
+    "mm": [
+      [
+        3.077,
+        1.83
+      ],
+      [
+        2.951,
+        1.624
+      ]
+    ]
+  },
+  "fresh_holdout": {
+    "subjects": 8,
+    "mm": [
+      [
+        2.569,
+        1.414
+      ],
+      [
+        2.528,
+        1.459
+      ]
+    ],
+    "applied": 3
+  },
+  "end_to_end_without_sam": {
+    "3_views": {
+      "subjects": 4,
+      "applied": 4,
+      "mm": {
+        "baseline": [
+          2.718,
+          2.662
+        ],
+        "candidate": [
+          2.55,
+          2.204
+        ]
+      }
+    },
+    "5_views": {
+      "subjects": 4,
+      "applied": 0,
+      "mm": {
+        "baseline": [
+          2.9,
+          1.337
+        ],
+        "candidate": [
+          2.9,
+          1.337
+        ]
+      }
+    }
+  },
+  "source": "FLAME 2023 Open (CC BY 4.0) with procedural nose variations. No human scans were used."
+}

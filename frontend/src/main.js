@@ -420,6 +420,7 @@ function renderInfo() {
   $("#info").innerHTML = `Yüklemeden modele: <b>${fmt(totalSec)} sn</b> (sunucu ${fmt(t.total)} sn)<br>
     Kullanılan: ${used.filter((v) => v.source !== "video").length} fotoğraf${
       used.some((v) => v.source === "video") ? ` + ${used.filter((v) => v.source === "video").length} video karesi` : ""} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
+    ${meta.nose_refinement?.applied ? "Fotoğrafa göre burun geometrisi düzeltildi.<br>" : ""}
     ${prof.length ? `Burun profil uyumu (silüet, medyan): ${prof.join(", ")}<br>` : ""}
     ${meta.video && meta.video.used ? `Video: ${meta.video.frames} kare incelendi, ${meta.video.used.length ? `videodan alınan açılar: ${meta.video.used.join(", ")}` : "fotoğraflar yeterliydi"} (${fmt(meta.video.seconds)} sn)<br>` : ""}
     ${meta.video && meta.video.error ? `<span class="warn">⚠ ${meta.video.error}</span><br>` : ""}
