@@ -9,6 +9,9 @@ from PIL import Image, ImageOps
 from .config import MP_MODEL, MP_SEG_MODEL
 
 MAX_SIDE = 2048
+# Profil / çapraz sınırı (MediaPipe yaw'ı, derece). MediaPipe tam profili olduğundan az ölçer: gerçek profiller
+# 50–61° çıkıyor (ör. -50.1°), çaprazlar 30–40°. 55 sınırı gerçek profilleri çapraz sayıp reddediyordu.
+PROFILE_MIN_YAW = 45
 _landmarker = None
 
 
@@ -142,7 +145,7 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
         warnings.append("Ön fotoğrafta yüz tam karşıya bakmıyor. Kameraya düz bakın.")
     if expected in ("right45", "left45") and not (20 <= abs(yaw) <= 70):
         warnings.append("Çapraz fotoğrafta baş yaklaşık 45° dönük olmalı.")
-    if expected in ("right90", "left90") and abs(yaw) < 55:
+    if expected in ("right90", "left90") and abs(yaw) < PROFILE_MIN_YAW:
         warnings.append("Profil fotoğrafında baş yaklaşık 90° yana dönük olmalı.")
     _check_occlusion(img, lmk, expected, warnings, info)
     return warnings, info

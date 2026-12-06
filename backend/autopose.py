@@ -6,10 +6,10 @@ Tam profilde MediaPipe yüz bulamayabilir; o zaman yön, bölütlemeden (yüz te
 """
 import numpy as np
 
-from .landmarks import SEG_FACE, SEG_HAIR, estimate_yaw, segment
+from .landmarks import PROFILE_MIN_YAW, SEG_FACE, SEG_HAIR, estimate_yaw, segment
 
 FRONT_MAX = 15     # |yaw| bundan küçükse ön
-PROFILE_MIN = 55   # |yaw| bundan büyükse profil (pipeline.PROFILE_MIN_YAW ile aynı)
+PROFILE_MIN = PROFILE_MIN_YAW  # |yaw| bundan büyükse profil
 
 
 def _largest(mask: np.ndarray) -> np.ndarray:

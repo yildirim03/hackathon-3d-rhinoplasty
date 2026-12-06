@@ -9,19 +9,34 @@ import torch
 from .config import NOSE_CHECKPOINT, RUNS
 from .head_contour import rear_skin_outline
 from .fit import fit, get_flame, profile_match, silhouette_targets
-from .landmarks import SEG_HAIR, analyze, head_mask, segment
+from .landmarks import PROFILE_MIN_YAW, SEG_HAIR, analyze, head_mask, segment
 from .texture import bake, export_glb
 from .tools import build_tools
 from .uvmap import load_uv_atlas
 
 REQUIRED = ["front", "right45", "left45"]
 OPTIONAL = ["right90", "left90"]
-PROFILE_MIN_YAW = 45  # MediaPipe tam profili çoğu zaman 45-55° ölçer; altı profil sayılmaz (profil hizalaması ayrıca doğrular)
 PROFILE_SKIPPED = "Profil fotoğrafı modele hizalanamadı, bu fotoğraf kullanılmadı (model diğer fotoğraflarla üretildi)."
 VIDEO = "video"
 LABELS = {"front": "Ön", "right45": "Sağ çapraz", "left45": "Sol çapraz",
           "right90": "Sağ profil", "left90": "Sol profil", VIDEO: "Video"}
 VIDEO_FAILED = "Video okunamadı; model fotoğraflarla üretildi."
+
+
+VIEW_PITCH_MAX = 15.0
+
+
+def _photo_pitch(cams) -> float:
+    """Fotoğraflardaki baş duruşu: FLAME ileri ekseninin kamera yatayına göre eğimi (derece, + yukarı), kameralar
+    arası medyan. Görüntüleyici modeli bu duruşla gösterir; FLAME'in kendi ekseniyle gösterince kişi fotoğrafa göre
+    çenesini kaldırmış görünüyor, burun ucu olduğundan yukarıda sanılıyordu (laz: tüm kameralarda -2..-6°)."""
+    el = []
+    for c in cams:
+        fw = np.asarray(c.R) @ np.array([0.0, 0.0, 1.0])
+        el.append(float(np.degrees(np.arcsin(np.clip(-fw[1], -1.0, 1.0)))))
+    if not el:
+        return 0.0
+    return round(float(np.clip(np.median(el), -VIEW_PITCH_MAX, VIEW_PITCH_MAX)), 2)
 
 
 def _save_debug(out, names, images, verts, faces, cams, sil):
@@ -161,7 +176,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     progress("Fotoğraflar inceleniyor", 0.05)
     t_land = time.time()
     views, images, warnings, names = [], [], {}, []
-    prof_imgs, prof_names = [], []
+    prof_imgs, prof_names, prof_lmks = [], [], []
     if video_info and video_info.get("error"):
         warnings[VIDEO] = [VIDEO_FAILED]
 
@@ -204,6 +219,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
                 continue
             prof_imgs.append(img)
             prof_names.append(name)
+            prof_lmks.append(lmk)
             continue
         if lmk is None:
             raise ValueError(f"{LABELS[name]} fotoğrafında yüz bulunamadı.")
@@ -233,14 +249,14 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     flame = get_flame()
     sil = [silhouette_targets(s, o) for s, o in zip(segs, fgs)] if use_silhouette else None
     profiles = []
-    for name, img, sg, o in zip(prof_names, prof_imgs, prof_segs, prof_fgs) if use_silhouette else []:
+    for name, img, sg, o, pl in zip(prof_names, prof_imgs, prof_segs, prof_fgs, prof_lmks) if use_silhouette else []:
         tg = silhouette_targets(sg, o)
         if tg is None or len(tg) < 80:
             skip_profile(name)
             continue
         rear_tg = rear_skin_outline(sg, o[0]) if o is not None else None
         profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=tg,
-                             rear_targets=rear_tg, pair=name.replace("90", "45"), img=img, seg=sg, fg=o))
+                             rear_targets=rear_tg, pair=name.replace("90", "45"), img=img, seg=sg, fg=o, lmk=pl))
     verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, depth_maps=depth_maps, log=log)
     # profiller geometriye katılır ama dokuya katılmaz: kulak/yan yüz geometrisi fotoğraftan oturtulmadığı
     # için profil dokusu kulakta çift görüntü yapıyor (sentetik testte görüldü)
@@ -308,10 +324,19 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     hair_px = np.concatenate(hair_chunks) if hair_chunks else np.empty((0, 3), np.uint8)
     hair_palette = np.percentile(hair_px, [20, 42, 60], axis=0) if len(hair_px) > 1000 else None
     hair_color = hair_palette[1] if hair_palette is not None else None
-    tex, coverage = bake(verts, flame.faces, cams, images, uv,
-                         masks=[head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)],
-                         hair_color=hair_color, hair_palette=hair_palette,
-                         hair_masks=[s == SEG_HAIR for s in segs], log=log)
+    tex_cams, tex_imgs = list(cams), list(images)
+    tex_masks = [head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)]
+    tex_hair = [s == SEG_HAIR for s in segs]
+    # hizalanmış profiller yalnız burun dokusuna katılır (kanat oluğu ve burun deliği netliği için)
+    for pr in profiles:
+        if pr["name"] in prof_cams:
+            tex_cams.append(prof_cams[pr["name"]])
+            tex_imgs.append(pr["img"])
+            tex_masks.append(head_mask(pr["seg"], erode_px=6, fg=pr["fg"] and pr["fg"][0]))
+            tex_hair.append(pr["seg"] == SEG_HAIR)
+    tex, coverage = bake(verts, flame.faces, tex_cams, tex_imgs, uv, masks=tex_masks,
+                         hair_color=hair_color, hair_palette=hair_palette, hair_masks=tex_hair,
+                         nose_only=[False] * len(cams) + [True] * (len(tex_cams) - len(cams)), log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
     if yaws["right45"] * yaws["left45"] > 0:
@@ -347,6 +372,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         keypoints=keypoints,
         params=params,
         cameras={**{n: c.to_dict() for n, c in zip(names, cams)}, **{n: c.to_dict() for n, c in prof_cams.items()}},
+        view_pitch=_photo_pitch(list(cams) + list(prof_cams.values())),
     )
     if nose_refinement is not None:
         meta["nose_refinement"] = nose_refinement

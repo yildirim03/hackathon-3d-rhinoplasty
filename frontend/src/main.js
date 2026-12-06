@@ -168,6 +168,19 @@ async function bulkAdd(list) {
     }
   }));
   if (gen !== uploadGen) return; // bu arada yeni kişiye geçildi
+  // Aynı yandaki fotoğraflar: MediaPipe tam profili az ölçtüğünden (gerçek profil -50° çıkabiliyor) açı sınırına
+  // değil sıraya bakılır; en çok dönük olan profil, en az dönük olan çapraz olur. Yanda tek fotoğraf varsa ve
+  // açısı ölçülebildiyse (< 60°) zorunlu çapraz boş kalmasın diye çapraza konur.
+  const turn = (r) => (typeof r.yaw === "number" ? Math.abs(r.yaw) : 90);
+  for (const side of ["right", "left"]) {
+    const c = results.filter((r) => r.pose === `${side}45` || r.pose === `${side}90`).sort((a, b) => turn(a) - turn(b));
+    if (c.length >= 2 && turn(c[c.length - 1]) >= 45) {
+      c[c.length - 1].pose = `${side}90`;
+      c.slice(0, -1).forEach((r) => (r.pose = `${side}45`));
+    } else if (c.length >= 1 && turn(c[c.length - 1]) < 60) {
+      c.forEach((r) => (r.pose = `${side}45`));
+    }
+  }
   // aynı açıya birden çok fotoğraf düşerse hedef açıya en yakını kalır
   const best = {};
   const target = Object.fromEntries(SLOTS.map((s) => [s.id, -s.yaw])); // MediaPipe işareti: sağ = negatif
@@ -175,17 +188,6 @@ async function bulkAdd(list) {
     if (!r.pose) continue;
     const d = typeof r.yaw === "number" ? Math.abs(r.yaw - target[r.pose]) : 0;
     if (!best[r.pose] || d < best[r.pose].d) best[r.pose] = { ...r, d };
-  }
-  // MediaPipe tam profili çoğu zaman 45-55° ölçer: aynı yanda çapraz yuvasına iki fotoğraf düştüyse ve o yanın
-  // profil yuvası boşsa, daha çok dönük olan (en az 40°) profil yuvasına geçer (arka uç hizalayıp doğrular).
-  for (const r of results) {
-    if (!r.pose || !r.pose.endsWith("45") || typeof r.yaw !== "number" || best[r.pose]?.file === r.file) continue;
-    const kept = best[r.pose], prof = r.pose.replace("45", "90");
-    if (best[prof] || typeof kept?.yaw !== "number") continue;
-    const [more, less] = Math.abs(r.yaw) > Math.abs(kept.yaw) ? [r, kept] : [kept, r];
-    if (Math.abs(more.yaw) < 40) continue;
-    best[prof] = { ...more, pose: prof, d: 0 };
-    best[r.pose] = { ...less, d: 0 };
   }
   const slotEl = {};
   document.querySelectorAll(".slot").forEach((el) => (slotEl[el._id] = el));

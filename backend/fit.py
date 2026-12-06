@@ -13,7 +13,13 @@ from .nose_fit import refine_nose
 from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import FLAME, load_masks, rodrigues
 
+V_COLUMELLA = 3573
+
 FOCAL_FACTOR = 0.9  # telefon kamerası için kaba odak (piksel = faktör * uzun kenar)
+# Kırpılmış fotoğraf / ekran görüntüsünde yüz kareyi doldurur; sabit odakla kamera başa 0,34 m'ye
+# oturuyor, yanlış (aşırı) perspektif 3B burnu çarpıtıyordu. Kırpma perspektifi değiştirmez: gerçek çekim
+# uzaklığı ~0,5 m. İlk pozun uzaklığı bundan kısaysa odağı oranla büyüt (kırpılmamışlar 0,45–0,53 m: dokunulmaz).
+CAM_DIST_MIN = 0.45
 
 # MediaPipe alt yüz ovali (yanak -> çene -> yanak)
 MP_OVAL = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152,
@@ -141,6 +147,12 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
         K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
         l2 = v["lmk"][flame.mp_indices, :2]
         r, t = _init_pose(flame, l2, K)
+        d0 = float(np.linalg.norm(t))
+        if 0 < d0 < CAM_DIST_MIN:
+            f *= CAM_DIST_MIN / d0
+            K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
+            r, t = _init_pose(flame, l2, K)
+            log(f"{v.get('name', '?')}: yakın/kırpılmış kare ({d0:.2f} m), odak x{CAM_DIST_MIN / d0:.2f} -> {np.linalg.norm(t):.2f} m")
         Ks.append(K)
         rv0.append(r)
         tv0.append(t)
@@ -346,14 +358,14 @@ NOSE_LMK_OBLIQUE = 0.15  # silüet aşamasında çapraz görünümlerde burun pr
 # Pixel3DMM (backend/p3dmm.py) yoğun ipuçları: piksel başına yüzey normali (FLAME çerçevesi) ve FLAME UV
 # eşleşmesi. Silüet yalnız dış kenarı görür; normal alanı burun sırtındaki kemer/çukur gibi iç şekli,
 # UV eşleşmesi burnun iç bölgesinin görüntüdeki yerini verir. Görünümde 'p3d' yoksa kayıplar devre dışı.
-P3D_NORMAL_W = 0.15  # gölgeli sentetik test (3 foto, 4 burun): 0 -> 0.87 mm, 0.02 -> 0.86, 0.05 -> 0.86, 0.15 -> 0.84
+P3D_NORMAL_W = 0.25  # gölgeli sentetik test (3 foto, 4 burun): 0 -> 0.87 mm, 0.02 -> 0.86, 0.05 -> 0.86, 0.15 -> 0.84
 # UV eşleşmesi yalnız çapraz (45°) görünümlerde ve burunda. Sentetik yer gerçeğiyle ölçülen burun hatası
 # (4 burun ort.): MediaPipe burun noktaları 0° 1.6 mm, 45° 4.2 mm; Pixel3DMM UV 0° 2.9 mm, 45° 3.2-4.4 mm.
 # Önde MediaPipe daha iyi, çaprazda UV biraz daha iyi. Gölgeli sentetik test (3 foto): kapalı 0.87 mm,
 # yalnız normal 0.84, normal + çapraz burun UV 0.81 mm (profil çizgisi 1.07 -> 0.96). Tüm yüze UV: 0.89 mm.
 P3D_UV_W = 0.3
 P3D_STRIDE = 4  # 512 kırpmada örnekleme adımı
-P3D_NOSE_W = 3.0  # burun üçgenlerinin ağırlığı (diğer yüz 1)
+P3D_NOSE_W = 3.5  # burun üçgenlerinin ağırlığı (diğer yüz 1)
 P3D_N_MAX_DEG = 40.0  # model normalinden bu açıdan fazla sapan tahmin pikseli (saç, gölge, kenar) atılır
 P3D_UV_MAX = 0.12  # UV eşleşmesi: güncel modelde izdüşüm hatası bu * ölçekten büyükse atılır
 P3D_UV_OBLIQUE_NOSE = True  # UV yalnız çapraz görünümlerde ve burunda (MediaPipe burnunun zayıf olduğu yer)
@@ -454,12 +466,13 @@ def _nose_basis(vnp):
     def g(d, s):
         return np.exp(-0.5 * (d / s) ** 2)
 
-    T, Rt = P[V_NOSE_TIP], P[V_NOSE_ROOT]
+    T, Rt, S, Col = P[V_NOSE_TIP], P[V_NOSE_ROOT], P[V_SUBNASALE], P[V_COLUMELLA]
     axis = T - Rt
     L = max(float(np.linalg.norm(axis)), 1e-6)
     a = axis / L
     t = ((P - Rt) @ axis) / (L * L)
     x_loc = P[:, 0] - (Rt[0] + np.clip(t, 0, 1) * (T[0] - Rt[0]))
+    ax = np.abs(x_loc)
     dT = np.linalg.norm(P - T, axis=1)
     nd = np.array([0.0, -a[2], a[1]])
     nd = nd if nd[2] >= 0 else -nd
@@ -467,6 +480,15 @@ def _nose_basis(vnp):
     side = np.sign(x_loc)[:, None] * np.array([1.0, 0.0, 0.0])
     r_tip = np.clip(0.28 * L, 8.5, 13.0)
     tip_w = b * g(dT, r_tip) * ss(0.25, 0.75, t)
+    tip_mid = tip_w * g(x_loc, 7.5)
+
+    face = np.zeros(len(P), bool)
+    face[masks["face"]] = True
+    face[is_nose] = True
+    d_ball = cKDTree(P[np.r_[masks["left_eyeball"], masks["right_eyeball"]]]).query(P)[0]
+    d_lip = cKDTree(P[masks["lips"]]).query(P)[0]
+    guard_root = ss(4.0, 12.0, d_ball) * ss(1.0, 5.0, d_lip)
+    guard_col = ss(1.0, 5.0, d_lip)
     fields, names = [], []
 
     def add(name, f):
@@ -478,11 +500,19 @@ def _nose_basis(vnp):
     for c in (0.25, 0.5, 0.75):
         add(f"sirt_{c}", (b * win(t, c, 0.3) * g(x_loc, 10.0))[:, None] * nd)
     add("uc_cikiklik", tip_w[:, None] * np.array([0.0, 0.0, 1.0]))
-    add("uc_dikey", tip_w[:, None] * np.array([0.0, 1.0, 0.0]))
-    add("uzunluk", (b * ss(0.1, 1.0, t))[:, None] * a)
+    add("uc_dikey", tip_mid[:, None] * np.array([0.0, 1.0, 0.0]))
+    add("uzunluk", (b * ss(0.1, 1.0, t) * g(x_loc, 10.5))[:, None] * a)
     add("olcek", b[:, None] * (P - Rt) / L)
-    add("uc_genislik", (b * g(dT, np.clip(0.24 * L, 8.0, 11.5)) * ss(0.5, 4.0, np.abs(x_loc)) * ss(0.55, 0.85, t))[:, None] * side)
-    add("sirt_genislik", (b * win(t, 0.45, 0.42) * ss(0.5, 3.5, np.abs(x_loc)))[:, None] * side)
+    add("uc_genislik", (b * g(dT, np.clip(0.24 * L, 8.0, 11.5)) * ss(0.5, 4.0, ax) * ss(0.55, 0.85, t))[:, None] * side)
+    add("sirt_genislik", (b * win(t, 0.45, 0.42) * ss(0.5, 3.5, ax))[:, None] * side)
+    add("kok", (face * guard_root * g(np.linalg.norm(P - Rt, axis=1), 8.5) * g(x_loc, 8.5)
+                * ss(-0.30, -0.05, t) * ss(0.45, 0.18, t))[:, None] * np.array([0.0, 0.0, 1.0]))
+    col_mask = (face * guard_col * g(np.linalg.norm(P - Col, axis=1), 6.5) * g(x_loc, 6.0)
+                * ss(T[1] + 2.0, T[1] - 3.5, P[:, 1]))
+    add("kolumella_y", col_mask[:, None] * np.array([0.0, 1.0, 0.0]))
+    add("kolumella_z", col_mask[:, None] * np.array([0.0, 0.0, 1.0]))
+    add("kanat_yukseklik", (b * ss(6.0, 10.0, ax) * g(ax - 11.0, 4.5) * ss(0.62, 0.88, t)
+                            * ss(T[1] + 5.0, T[1] - 1.5, P[:, 1]))[:, None] * np.array([0.0, 1.0, 0.0]))
     return np.stack(fields) * 0.001, names
 
 
@@ -526,9 +556,21 @@ def _sil_setup(flame):
     # SIL_FACE_WEIGHT'e iner; burun altı girintisi de burun kadar önemli
     fw = np.where(nose_f, 1.0, wv[faces].max(1))
     sil_w = (SIL_FACE_WEIGHT + (3.0 - SIL_FACE_WEIGHT) * fw).astype(np.float32)
+    # Profil varken burun ucu ve kolumelladaki keskin alt dönüş için Laplace sertliğini lokal yumuşat
+    Rt_t, T_t = vt[V_NOSE_ROOT], vt[V_NOSE_TIP]
+    ax_t = T_t - Rt_t
+    L_t = max(float(np.dot(ax_t, ax_t)), 1e-12)
+    t_t = ((vt - Rt_t) @ ax_t) / L_t
+    x_t = np.abs(vt[:, 0] - T_t[0]) * 1000.0
+    u_tip = np.clip((t_t - 0.72) / 0.23, 0.0, 1.0)
+    s_tip = u_tip * u_tip * (3.0 - 2.0 * u_tip)
+    u_x = np.clip((11.0 - x_t) / 4.0, 0.0, 1.0)
+    s_x = u_x * u_x * (3.0 - 2.0 * u_x)
+    lap_w = (1.0 - 0.68 * np.where(nose_v, s_tip * s_x, 0.0)).astype(np.float32)
     flame._sil = dict(allowed_f=allowed_f, nose_f=sil_w, nose_f_strict=nose_f,
                       sel=torch.tensor(sel, device=dev),
                       wsel=torch.tensor(wv[sel], dtype=torch.float32, device=dev), lap=lap,
+                      lap_w=torch.tensor(lap_w, dtype=torch.float32, device=dev),
                       faces_t=torch.tensor(faces, device=dev))
     return flame._sil
 
@@ -651,8 +693,11 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
     else:
         B, b_names = torch.zeros(0, V, 3, device=dev), []
     coef = torch.zeros(len(b_names), device=dev, requires_grad=True)
-    b_sigma = torch.tensor([NOSE_BASIS_SIGMA_W if "genislik" in n else NOSE_BASIS_SIGMA for n in b_names],
-                           device=dev)
+    b_sigma = torch.tensor([
+        NOSE_BASIS_SIGMA_W if "genislik" in n
+        else (4.5 if n in ("kok", "kolumella_y", "kolumella_z", "kanat_yukseklik") else NOSE_BASIS_SIGMA)
+        for n in b_names
+    ], device=dev)
 
     def offsets():
         D = torch.zeros(V, 3, device=dev)
@@ -827,7 +872,8 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
             Df = D - (coef[:, None, None] * B).sum(0) if len(b_names) else D  # serbest kısım düzenlenir
             LD = torch.sparse.mm(S["lap"], Df)
             LLD = torch.sparse.mm(S["lap"], LD)
-            reg = reg + lap1 * LD.pow(2).sum() + lap2 * LLD.pow(2).sum() + SIL_REG[2] * Df.pow(2).sum()
+            lap_ld = (S["lap_w"][:, None] * LD.pow(2)).sum() if has_profile else LD.pow(2).sum()
+            reg = reg + lap1 * lap_ld + lap2 * LLD.pow(2).sum() + SIL_REG[2] * Df.pow(2).sum()
             reg = reg + NOSE_BASIS_REG * (coef / b_sigma).pow(2).sum()
             loss = total / len(cam_info) + reg
             loss.backward()
@@ -874,14 +920,48 @@ def profile_match(verts, cam: "Camera", targets):
 PROFILE_ICP = (6, 30)  # profil kamera hizalaması: (eşleşme turu, tur başına adım)
 PROFILE_ACCEPT = 0.14  # profil hizalaması: burun dışı (alın/dudak/çene) medyan hatası < bu * ölçek
 PROFILE_NOSE_MAX = 0.22  # büyük kemerli burunlarda bile üst güvenlik sınırı (alakasız foto elenir)
+# "Profil" fotoğrafları çoğu zaman tam 90° değil (test setinde ~55–65°). Kamera 90° varsayılıp yalnız
+# silüete hizalanınca açı düzelmiyor (silüet açıyı belirlemiyor): göz/kulak 40–50 px kayıyor ve 65°'lik dış
+# hat modelin 90° profiline dayatılıp burun ucu/alt kenarı çarpılıyordu. MediaPipe yüzü bulduysa, kameranın
+# yakın yarısındaki noktalar + oturtulmuş modelin 3B noktalarıyla PnP yapılıp açı oradan başlatılır.
+PROFILE_PNP = True
+PROFILE_PNP_YAW = (35.0, 100.0)  # kabul edilen göreli dönüş aralığı (derece, ön kameraya göre)
 PROFILE_ICP_W = (1.5, 0.5)  # profil kamera hizalamasında (burun dışı, burun) ağırlıkları
 PROFILE_FACE_MAX = 0.10  # yüz bu kadar kaçarsa burun ne kadar iyi otursa da reddet (yanlış görünüm)
 PROFILE_NOSE_TIGHT = 0.03  # yüz 0.06-0.10 arasındaysa burun silüeti en çok bu kadar sapabilir
 
 
+def _profile_pnp(flame, vnp, lmk, R_f, R_p, t_p, K, phi):
+    """Profil kamerasının pozunu fotoğrafın MediaPipe noktalarından kestir. Uzak yarının noktaları tahmin
+    olduğundan yalnız 90° varsayımındaki kameraya yakın yarı kullanılır. Döndürür (R, t, göreli yaw, artık px)
+    ya da güvenilir değilse None."""
+    if lmk is None:
+        return None
+    with torch.no_grad():
+        L3 = flame.landmarks(torch.tensor(vnp, dtype=torch.float32, device=flame.device)).cpu().numpy()
+    L3 = L3.astype(np.float64)
+    l2 = np.asarray(lmk)[flame.mp_indices, :2].astype(np.float64)
+    zc = (L3 @ R_p.T + t_p)[:, 2]
+    near = zc < np.median(zc)
+    ok, rv, tv = cv2.solvePnP(L3[near], l2[near], K, None, cv2.Rodrigues(R_p)[0], t_p.reshape(3, 1).copy(),
+                              useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+    if not ok:
+        return None
+    R_n, t_n = cv2.Rodrigues(rv)[0], tv.ravel()
+    if t_n[2] <= 0:
+        return None
+    M = R_f.T @ R_n
+    yaw = float(np.degrees(np.arctan2(M[0, 2], M[0, 0])))
+    if np.sign(yaw) != np.sign(phi) or not PROFILE_PNP_YAW[0] <= abs(yaw) <= PROFILE_PNP_YAW[1]:
+        return None
+    pr_, _ = cv2.projectPoints(L3[near], rv, tv, K, None)
+    err = float(np.linalg.norm(pr_[:, 0] - l2[near], axis=1).mean())
+    return R_n, t_n, yaw, err
+
+
 def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
-    """Profil kamerasını yüz noktası olmadan kur: ön kamerayı başın dikey ekseni etrafında 90° döndür,
-    burun ucunu silüetin en uç noktasına taşı, sonra kamerayı silüete hizala (ICP).
+    """Profil kamerasını kur: yüz noktaları varsa PnP ile (_profile_pnp), yoksa ön kamerayı 90° döndürüp
+    burun ucunu silüetin en uç noktasına taşıyarak; sonra kamerayı silüete hizala (ICP).
     Döndürür: (rvec, tvec, K, ölçek) ya da hizalama güvenilir değilse None."""
     from scipy.spatial import cKDTree
 
@@ -907,12 +987,17 @@ def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
     K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
     center = vnp[flame.face_mask.cpu().numpy()].mean(0)
     t_p = (R_f @ center + t_f) - R_p @ center  # baş kameradan aynı uzaklıkta
+    pnp = _profile_pnp(flame, vnp, pr.get("lmk"), R_f, R_p, t_p, K, phi) if PROFILE_PNP else None
+    if pnp is not None:
+        R_p, t_p, yaw_p, err = pnp
+        log(f"{pr['name']}: yüz noktalarıyla açı {yaw_p:.0f}° (90° varsayımı yerine), PnP artığı {err:.1f} px")
     cam = Camera(R_p, t_p, f, W / 2, H / 2, W, H)
-    # kaba öteleme: modelin burun ucu, silüetin yüzün baktığı yöndeki en uç noktasına
     (tip_px, ctr_px), z = cam.project(np.stack([vnp[V_NOSE_TIP], center]))
-    dirx = np.sign(tip_px[0] - ctr_px[0]) or 1.0
-    tgt_tip = T[np.argmax(dirx * T[:, 0])]
-    t_p = t_p + np.array([(tgt_tip[0] - tip_px[0]) * z[0] / f, (tgt_tip[1] - tip_px[1]) * z[0] / f, 0.0])
+    if pnp is None:
+        # kaba öteleme: modelin burun ucu, silüetin yüzün baktığı yöndeki en uç noktasına
+        dirx = np.sign(tip_px[0] - ctr_px[0]) or 1.0
+        tgt_tip = T[np.argmax(dirx * T[:, 0])]
+        t_p = t_p + np.array([(tgt_tip[0] - tip_px[0]) * z[0] / f, (tgt_tip[1] - tip_px[1]) * z[0] / f, 0.0])
     # ölçek (piksel): ön görünümün yüz ölçeği, odak ve uzaklık farkıyla
     sc = scales[i_f] * (f / Ks[i_f][0, 0]) * ((R_f @ center + t_f)[2] / z[1])
 

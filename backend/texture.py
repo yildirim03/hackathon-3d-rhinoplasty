@@ -2,12 +2,13 @@
 import cv2
 import numpy as np
 
-from .config import TEX_SIZE
+from .config import TEX_SIZE, V_NOSE_TIP
 from .flame import vertex_normals
 from .raster import rasterize
 from .uvmap import FACE_FRAC
 
 VIS_EPS = 0.004         # m; görünürlük derinlik toleransı (burun deliği/çene altı kesintilerini önler)
+VIS_EPS_PROF = 0.002    # m; profil kameraları için daha sıkı derinlik toleransı (kenar taşmasını önler)
 ZBUF_SIDE = 1024        # z-buffer çözünürlüğü
 BAND_SIGMA_FACE = 10.0  # texel; yüz haritası alçak frekans bandı (alın/yanak geçişini dikişsiz eritir)
 BAND_SIGMA_REST = 3.0   # texel; sağ şerit alçak frekans bandı (PAD=6 px içinde kalır)
@@ -15,6 +16,12 @@ HIGH_POWER = 8          # yüksek bant ağırlığı (maksimuma göre normalize)
 HAIR_DILATE = 5         # px; yüz texellerine saç kenarı da yazılmasın
 VIS_FEATHER_FACE = 4.5  # texel; tek parça yüz haritasında görünürlük sınırı yumuşatma
 VIS_FEATHER_REST = 3.0  # texel; sağ şerit adalarında yumuşatma (ortak dikişte dengeli geçiş)
+# FLAME kulağı fotoğraftaki kulaktan biraz büyük/kaymış oturunca kulak memesine alttaki gölge ya da sakal,
+# kenarına saç yazılıyordu (laz: memede siyah şerit). Kulak texelinde saç pikseline düşen ya da o görünümdeki
+# kulak medyan parlaklığının bu oranından koyu örnek atılır; boşluk komşu kulak renginden dolar.
+EAR_DARK_FRAC = 0.30
+PROFILE_NOSE_FULL = 0.35  # profilin burun ağırlığı bu değere ulaşınca o texelde profil baskın
+PROFILE_NOSE_DOM = 0.78   # profil baskınken ön/çapraz ağırlıklarının düşürülme oranı
 
 
 def _build_srgb_luts():
@@ -45,7 +52,7 @@ def _smoothstep(e0, e1, x):
     return t * t * (3.0 - 2.0 * t)
 
 
-def _visible(cam, verts, faces, px, depth):
+def _visible(cam, verts, faces, px, depth, eps=VIS_EPS):
     s = ZBUF_SIDE / max(cam.W, cam.H)
     H, W = round(cam.H * s), round(cam.W * s)
     xy, z = cam.project(verts)
@@ -55,7 +62,7 @@ def _visible(cam, verts, faces, px, depth):
     zbuf = cv2.dilate(zbuf, np.ones((3, 3), np.uint8))
     xi = np.clip((px[:, 0] * s).astype(int), 0, W - 1)
     yi = np.clip((px[:, 1] * s).astype(int), 0, H - 1)
-    return depth <= zbuf[yi, xi] + VIS_EPS
+    return depth <= zbuf[yi, xi] + eps
 
 
 def _bilinear(img, px):
@@ -143,7 +150,7 @@ def _build_adj(n, faces, node_mask=None):
 
 def _texel_regions(uv, F, B):
     """Her geçerli texel için bölge etiketleri, sürekli barycentric ağırlıklar ve 3B ten komşuluk grafı."""
-    if "r3" not in _region_cache:
+    if "r5" not in _region_cache:
         from scipy.spatial import cKDTree
 
         from .fit import get_flame
@@ -182,11 +189,28 @@ def _texel_regions(uv, F, B):
 
         # Sürekli vertex ağırlıkları (4 iterasyon komşu yumuşatması -> sıfır çokgen/üçgen sınırı)
         full_adj, full_deg = _build_adj(n, flame.faces)
-        delight_v = np.where(detail, 0.25, 1.0).astype(np.float32)
-        hl_v = np.where(pure_skin, 1.0, 0.0).astype(np.float32)
+        lower_nose = np.zeros(n, bool)
+        lower_nose[m["nose"]] = vt[m["nose"], 1] < vt[V_NOSE_TIP, 1] + 0.008
+        delight_v = np.where(detail, 0.25, np.where(lower_nose, 0.15, 1.0)).astype(np.float32)
+        hl_v = np.where(pure_skin & ~lower_nose, 1.0, np.where(lower_nose, 0.15, 0.0)).astype(np.float32)
+
+        nose_v = np.zeros(n, bool)
+        nose_v[m["nose"]] = True
+        excl = np.zeros(n, bool)
+        for k in ("lips", "eye_region", "left_eyeball", "right_eyeball"):
+            excl[m[k]] = True
+        nose_ring = nose_v.copy()
+        for _ in range(2):
+            nose_ring = (nose_ring | ((full_adj @ nose_ring.astype(np.float32)) > 0)) & ~excl
+        ax_v = np.abs(vt[:, 0] - vt[V_NOSE_TIP, 0])
+        lat_gate = _smoothstep(0.0055, 0.0105, ax_v)
+        y_gate = _smoothstep(vt[V_NOSE_TIP, 1] + 0.022, vt[V_NOSE_TIP, 1] + 0.010, vt[:, 1])
+        nose_w_v = (nose_ring.astype(np.float32) * lat_gate * y_gate).astype(np.float32)
+
         for _ in range(4):
             delight_v = 0.5 * delight_v + 0.5 * (full_adj @ delight_v) / np.maximum(full_deg, 1.0)
             hl_v = 0.5 * hl_v + 0.5 * (full_adj @ hl_v) / np.maximum(full_deg, 1.0)
+            nose_w_v = 0.5 * nose_w_v + 0.5 * (full_adj @ nose_w_v) / np.maximum(full_deg, 1.0)
 
         reject_hair_v = np.where(
             face,
@@ -203,7 +227,7 @@ def _texel_regions(uv, F, B):
         hl_w = (hl_v[tv] * B).sum(1).astype(np.float32)
         reject_hair_w = (reject_hair_v[tv] * B).sum(1).astype(np.float32)
 
-        _region_cache["r3"] = dict(
+        _region_cache["r5"] = dict(
             region=lab[tv[:, 0]],
             face_tx=face[tv].all(1),
             pure_skin_tx=pure_skin[tv].all(1),
@@ -211,13 +235,15 @@ def _texel_regions(uv, F, B):
             hl_w=hl_w,
             reject_hair_w=reject_hair_w,
             hair_prob=hair_prob,
+            ear_tx=np.isin(tv, ear_v).all(1),
+            nose_w=(nose_w_v[tv] * B).sum(1).astype(np.float32),
             tv=tv,
             n_verts=n,
             skin_node=skin_node,
             skin_adj=skin_adj,
             skin_deg=skin_deg,
         )
-    return _region_cache["r3"]
+    return _region_cache["r5"]
 
 
 def _feather(vis, valid, face_vf_blur, rest_vf_blur):
@@ -235,10 +261,13 @@ def _feather(vis, valid, face_vf_blur, rest_vf_blur):
     return np.clip(2.0 * F[valid] - 1.0, 0.0, 1.0) * vis
 
 
-def _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log):
+def _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log, nose_only=None):
     """Lineer uzayda saf-ten odaklı küresel beyaz dengesi + düzenlileştirilmiş normal pozlama eşitleme."""
+    nose_only = list(nose_only) if nose_only is not None else [False] * len(cols)
     Y0 = 0.2126 * cols[0][:, 0] + 0.7152 * cols[0][:, 1] + 0.0722 * cols[0][:, 2]
     for i in range(1, len(cols)):
+        if nose_only[i]:
+            continue
         both = (ws[0] > 0.15) & (ws[i] > 0.15) & pure_skin_tx
         if both.sum() < 300:
             both = (ws[0] > 0.15) & (ws[i] > 0.15) & face_tx
@@ -273,6 +302,39 @@ def _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log):
             log(f"görünüm {i} renk kazancı: {np.round(g, 3).tolist()}, normal eğimi: {np.round(coef[1:], 3).tolist()}")
         else:
             log(f"görünüm {i} renk kazancı: {np.round(g, 3).tolist()}")
+
+    # Profil görünümleri yalnız burunda kullanıldığı için bastırılmamış (eşitlenmiş) ön/45° birleşimine göre
+    # yalnız küresel renk kazancı g uygulanır; küçük yamada normal eğimi uydurulmaz.
+    base_idx = [k for k in range(len(cols)) if not nose_only[k]]
+    if base_idx and any(nose_only):
+        ref_den = np.zeros(len(N), np.float32)
+        ref_num = np.zeros((len(N), 3), np.float32)
+        for k in base_idx:
+            ref_num += cols[k] * ws[k][:, None]
+            ref_den += ws[k]
+        C_ref = ref_num / np.maximum(ref_den, 1e-6)[:, None]
+        Y_ref = 0.2126 * C_ref[:, 0] + 0.7152 * C_ref[:, 1] + 0.0722 * C_ref[:, 2]
+        for i in range(len(cols)):
+            if not nose_only[i]:
+                continue
+            both = (ref_den > 0.15) & (ws[i] > 0.15) & pure_skin_tx
+            if both.sum() < 300:
+                both = (ref_den > 0.15) & (ws[i] > 0.15) & face_tx
+            if both.sum() < 150:
+                both = (ref_den > 0.10) & (ws[i] > 0.08)
+            if both.sum() < 80:
+                continue
+            Yi = 0.2126 * cols[i][:, 0] + 0.7152 * cols[i][:, 1] + 0.0722 * cols[i][:, 2]
+            lo_r, hi_r = np.percentile(Y_ref[both], [20, 88])
+            sel = both & (Y_ref >= lo_r) & (Y_ref <= hi_r) & (Yi > 1e-3)
+            if sel.sum() < 80:
+                sel = both & (Yi > 1e-3)
+            if sel.sum() < 50:
+                continue
+            g = np.median(C_ref[sel][::2], 0) / np.maximum(np.median(cols[i][sel][::2], 0), 1e-4)
+            g = np.clip(g, 0.45, 2.0).astype(np.float32)
+            cols[i] = np.clip(cols[i] * g, 0.0, 1.0)
+            log(f"görünüm {i} profil renk kazancı: {np.round(g, 3).tolist()}")
 
 
 def _multiband(cols, ws, valid):
@@ -524,7 +586,9 @@ def _dilate_gutter(out, valid, iters=8):
     return padded
 
 
-def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palette=None, hair_masks=None, log=print):
+def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palette=None, hair_masks=None,
+         nose_only=None, log=print):
+    """nose_only: kamera başına bool; True olan (profil) görünümler yalnız burun dokusuna katılır."""
     A = verts[uv["vmap"]].astype(np.float32)
     af = uv["faces"]
     vn = vertex_normals(verts, faces)[uv["vmap"]].astype(np.float32)
@@ -552,21 +616,33 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     face_vf_blur = cv2.GaussianBlur(vf[:, :split_x], (0, 0), VIS_FEATHER_FACE)
     rest_vf_blur = cv2.GaussianBlur(vf[:, split_x:], (0, 0), VIS_FEATHER_REST)
 
+    nose_only = list(nose_only) if nose_only is not None else [False] * len(cams)
+    nose_w = reg["nose_w"]
+    ear_tx = reg["ear_tx"]
     cols, vis_raw_list, hair_hit_list, vis_clean_list, cos_w_list = [], [], [], [], []
     for vi, (cam, img) in enumerate(zip(cams, images)):
         px, depth = cam.project(P)
         inside = (px[:, 0] >= 1) & (px[:, 1] >= 1) & (px[:, 0] < cam.W - 2) & (px[:, 1] < cam.H - 2)
-        vis_raw = _visible(cam, verts, faces, px, depth) & inside
+        vis_raw = _visible(cam, verts, faces, px, depth, eps=VIS_EPS_PROF if nose_only[vi] else VIS_EPS) & inside
+        xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
+        yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
         if masks is not None:
-            m = masks[vi]
-            xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
-            yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
-            vis_raw &= m[yi, xi]
+            vis_raw &= masks[vi][yi, xi]
+        col = _bilinear(_SRGB_TO_LIN_LUT[img], px)
+        ear_vis = ear_tx & vis_raw
+        if ear_vis.sum() > 50:
+            bad = np.zeros_like(ear_vis)
+            if hair_masks is not None:
+                bad |= hair_masks[vi][yi, xi] > 0
+            lum = col @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+            bad |= lum < EAR_DARK_FRAC * np.median(lum[ear_vis])
+            bad &= ear_vis
+            if bad.any():
+                vis_raw &= ~bad
+                log(f"görünüm {vi}: {bad.sum()} / {ear_vis.sum()} kulak texelinde saç/gölge atıldı")
         hair_hit = np.zeros_like(vis_raw)
         if hair_masks is not None:
             hm = cv2.dilate(hair_masks[vi].astype(np.uint8), np.ones((2 * HAIR_DILATE + 1,) * 2, np.uint8))
-            xi = np.clip(px[:, 0].astype(int), 0, cam.W - 1)
-            yi = np.clip(px[:, 1].astype(int), 0, cam.H - 1)
             hair_hit = (hm[yi, xi] > 0) & vis_raw
             inner_hit = (reject_hair_w > 0.5) & hair_hit
             if inner_hit.any():
@@ -574,11 +650,17 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         d = (cam.center()[None] - P).astype(np.float32)
         d /= np.linalg.norm(d, axis=1, keepdims=True) + 1e-12
         cos = (N * d).sum(1)
-        cos_w_list.append(np.clip((cos - 0.14) / 0.86, 0.0, 1.0) ** 3.2)
+        if nose_only[vi]:
+            cos_w_list.append(np.clip((cos - 0.45) / 0.55, 0.0, 1.0) ** 2.5)
+        else:
+            cos_w_list.append(np.clip((cos - 0.14) / 0.86, 0.0, 1.0) ** 3.2)
         vis_raw_list.append(vis_raw)
         hair_hit_list.append(hair_hit)
-        vis_clean_list.append(vis_raw & ~(hair_hit & (reject_hair_w > 0.5)))
-        cols.append(_bilinear(_SRGB_TO_LIN_LUT[img], px))
+        vc = vis_raw & ~(hair_hit & (reject_hair_w > 0.5))
+        if nose_only[vi]:
+            vc &= (nose_w > 0.5)
+        vis_clean_list.append(vc)
+        cols.append(col)
 
     any_clean = np.any(vis_clean_list, axis=0)
     ws = []
@@ -588,7 +670,18 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         hair_suppress = np.where(any_clean & hair_hit_list[vi], 1.0 - reject_hair_w, 1.0).astype(np.float32)
         ws.append((cos_w_list[vi] * _feather(vis_eff, valid, face_vf_blur, rest_vf_blur) * hair_suppress).astype(np.float32))
 
-    _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log)
+    # Profil görünümlerinin renk eşitlemesi tam yanak+burun örtüşmesi üzerinden yapılır; ardından yalnız yan burun/kanatta tutulur
+    _equalize_views(cols, ws, N, pure_skin_tx, face_tx, log, nose_only=nose_only)
+
+    prof_idx = [i for i, p in enumerate(nose_only) if p]
+    if prof_idx:
+        for p in prof_idx:
+            ws[p] = (ws[p] * nose_w).astype(np.float32)
+        dom = np.clip(np.max([ws[p] for p in prof_idx], 0) / PROFILE_NOSE_FULL, 0.0, 1.0)
+        for vi in range(len(cams)):
+            if not nose_only[vi]:
+                ws[vi] = (ws[vi] * (1.0 - PROFILE_NOSE_DOM * dom)).astype(np.float32)
+        log(f"profil burun dokusu: {int((dom > 0.5).sum())} texelde profil baskın")
 
     # Göz küresi yalnız en önden bakan kameradan: kişi her fotoğrafta kameraya bakıyor, FLAME göz küresi ise
     # hep düz ileri bakıyor. 45° fotoğraflar küre önüne beyaz sklerayı, ön fotoğraf irisi yansıtıyordu;
