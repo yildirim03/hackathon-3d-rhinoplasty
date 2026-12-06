@@ -1,5 +1,6 @@
 """Fotoğraf yükleme, MediaPipe yüz noktaları ve kalite kontrolü."""
 import io
+import threading
 import math
 
 import cv2
@@ -28,6 +29,7 @@ def _get_landmarker():
             min_face_detection_confidence=0.3,
             min_face_presence_confidence=0.3,
             output_facial_transformation_matrixes=True,
+            output_face_blendshapes=True,
         )
         _landmarker = vision.FaceLandmarker.create_from_options(opts)
     return _landmarker
@@ -90,12 +92,39 @@ def load_image(data: bytes) -> np.ndarray:
     return np.asarray(im)
 
 
+_tls = threading.local()  # son detect çağrısının ifade katsayıları (iş parçacığına özel)
+
+# Nötr ifade denetimi (şartname: "nötr ifade"; sağlanmazsa kullanıcı uyarılmalı). MediaPipe ifade katsayıları;
+# 37 nötr gerçek fotoğrafta en yüksekler: ağız açıklığı 0.02, kaş içi kalkık 0.21, ağız gerilmesi 0.28,
+# göz açıklığı 0.07, ağız kenarı aşağı 0.04, gülümseme 0.61. Eşikler bunların belirgin üstünde.
+EXPR_LIMITS = {"jawOpen": 0.15, "eyeWide": 0.35, "browInnerUp": 0.55, "mouthFrown": 0.30,
+               "mouthStretch": 0.55, "mouthSmile": 0.85}
+EXPR_WARNING = ("Yüz ifadesi nötr değil (ağız açık, kaşlar kalkık, ağlama ya da güçlü gülümseme gibi). Ağzınızı "
+                "kapatıp rahat, nötr bir ifadeyle tekrar çekin; aksi halde yüz ve burun şekli bozulabilir.")
+
+
+def last_blendshapes():
+    return getattr(_tls, "blend", None)
+
+
+def expression_scores(blend):
+    """Sol/sağ çiftlerinin en büyüğüyle EXPR_LIMITS anahtarlarına indirgenmiş katsayılar."""
+    if not blend:
+        return {}
+    out = {}
+    for k in EXPR_LIMITS:
+        out[k] = max((v for n, v in blend.items() if n == k or n in (k + "Left", k + "Right")), default=0.0)
+    return out
+
+
 def detect(img: np.ndarray):
     """(478,3) piksel koordinatlı yüz noktaları ve dönüşüm matrisi; yüz yoksa None."""
     import mediapipe as mp
 
     H, W = img.shape[:2]
     res = _get_landmarker().detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img)))
+    _tls.blend = ({c.category_name: float(c.score) for c in res.face_blendshapes[0]}
+                  if getattr(res, "face_blendshapes", None) else None)
     if not res.face_landmarks:
         return None, None
     pts = np.array([[p.x * W, p.y * H, p.z * W] for p in res.face_landmarks[0]], dtype=np.float64)
@@ -111,8 +140,9 @@ def estimate_yaw(M) -> float:
     return float(np.degrees(np.arctan2(R[0, 2], R[2, 2])))
 
 
-def quality(img: np.ndarray, lmk, expected: str, M=None):
-    """Kullanıcıya teknik olmayan dilde uyarı listesi döndürür."""
+def quality(img: np.ndarray, lmk, expected: str, M=None, blend=None):
+    """Kullanıcıya teknik olmayan dilde uyarı listesi döndürür. blend: detect'in ifade katsayıları
+    (verilmezse aynı iş parçacığındaki son detect çağrısınınki)."""
     warnings = []
     info = {}
     if lmk is None:
@@ -147,6 +177,13 @@ def quality(img: np.ndarray, lmk, expected: str, M=None):
         warnings.append("Çapraz fotoğrafta baş yaklaşık 45° dönük olmalı.")
     if expected in ("right90", "left90") and abs(yaw) < PROFILE_MIN_YAW:
         warnings.append("Profil fotoğrafında baş yaklaşık 90° yana dönük olmalı.")
+    ex = expression_scores(blend if blend is not None else last_blendshapes())
+    if ex and abs(yaw) < PROFILE_MIN_YAW:  # profilde ifade katsayıları güvenilmez
+        info["expression"] = {k: round(v, 2) for k, v in ex.items()}
+        over = [k for k, v in ex.items() if v > EXPR_LIMITS[k]]
+        if over:
+            info["expression_flags"] = over
+            warnings.append(EXPR_WARNING)
     _check_occlusion(img, lmk, expected, warnings, info)
     return warnings, info
 
