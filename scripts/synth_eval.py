@@ -9,7 +9,7 @@ rng = np.random.default_rng(0)
 shape = torch.tensor(rng.normal(0, 1.0, 50), dtype=torch.float32, device=flame.device)
 gt = flame(shape).detach().cpu().numpy()
 meta = json.load(open("runs/synth/meta.json"))
-g = trimesh.load("runs/synth/model.glb", force="mesh"); rec = np.zeros_like(gt); rec[np.array(meta["vmap"])] = g.vertices
+g = trimesh.load("runs/synth/model.glb", force="mesh"); rec = np.zeros_like(gt); rec[np.array(meta["vmap"])] = g.vertices[:len(meta["vmap"])]
 def sim_align(A, B):  # A'yı B'ye benzerlik dönüşümüyle hizala
     ma, mb = A.mean(0), B.mean(0); a, b = A-ma, B-mb
     U,S,Vt = np.linalg.svd(a.T@b); d = np.sign(np.linalg.det(U@Vt)); D=np.diag([1,1,d])

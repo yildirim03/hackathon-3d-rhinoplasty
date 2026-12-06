@@ -27,7 +27,7 @@ def load_verts(run: Path):
     meta = json.loads((run / "meta.json").read_text(encoding="utf-8"))
     g = trimesh.load(run / "model.glb", force="mesh")
     v = np.zeros((5023, 3))
-    v[np.array(meta["vmap"])] = g.vertices
+    v[np.array(meta["vmap"])] = g.vertices[:len(meta["vmap"])]
     return v, meta
 
 

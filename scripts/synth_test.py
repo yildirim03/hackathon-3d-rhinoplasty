@@ -77,7 +77,7 @@ def main():
     glb = trimesh.load(pipeline.RUNS / "synth" / "model.glb", force="mesh")
     vmap = np.array(meta["vmap"])
     rec = np.zeros_like(gt)
-    rec[vmap] = glb.vertices
+    rec[vmap] = glb.vertices[:len(vmap)]
     face = masks["face"]
     err = np.linalg.norm(rec[face] - gt[face], axis=1) * 1000
     nose = masks["nose"]

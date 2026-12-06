@@ -1052,6 +1052,33 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     return _lin_to_srgb(out), coverage
 
 
+# FLAME'in ağız deliği açık: dudaklar azıcık aralanınca arkadaki arka plan beyaz bir çizgi olarak görünüyordu.
+# Dışa aktarmada iç dudak sınırı, 2 mm geride bir merkez köşeyle yelpaze olarak kapatılır. Merkez köşe dizinin
+# SONUNA eklenir: vmap (ilk len(vmap) köşe) ve araç ağırlıkları değişmez, görüntüleyici yalnız onları oynatır.
+MOUTH_PLUG = True
+MOUTH_PLUG_DEPTH = 0.002
+
+
+def _mouth_plug(A, faces, uvs, vmap):
+    from .flame import load_masks
+    from .uvmap import _boundary_loops
+
+    lips = np.zeros(int(np.max(vmap)) + 1, bool)
+    lips[load_masks()["lips"]] = True
+    is_lip = lips[np.asarray(vmap)]
+    best = None
+    for lp in _boundary_loops(faces):
+        if len(lp) >= 8 and is_lip[lp].mean() > .75 and (best is None or len(lp) > len(best)):
+            best = lp
+    if best is None:
+        return A, faces, uvs
+    c = A[best].mean(0) - np.array([0, 0, MOUTH_PLUG_DEPTH], dtype=A.dtype)
+    n = len(A)
+    fan = np.stack([np.roll(best, -1), best, np.full(len(best), n)], 1)
+    return (np.vstack([A, c[None]]), np.vstack([faces, fan]),
+            np.vstack([uvs, uvs[best].mean(0, keepdims=True)]))
+
+
 def export_glb(verts, uv, tex_rgb, cut_y=None) -> bytes:
     """cut_y (m) verilirse bu yüksekliğin altındaki boyun üçgenleri atılır; kalan kenar düz bir çizgiye
     oturtulur. Köşe sırası korunur (vmap / araç ağırlıkları değişmez), atılan köşeler yalnız kullanılmaz."""
@@ -1064,8 +1091,11 @@ def export_glb(verts, uv, tex_rgb, cut_y=None) -> bytes:
         faces = faces[A[faces].mean(1)[:, 1] >= cut_y]
         used = np.unique(faces)
         A[used, 1] = np.maximum(A[used, 1], cut_y)
+    uvs = uv["uvs"]
+    if MOUTH_PLUG:
+        A, faces, uvs = _mouth_plug(A, faces, uvs, uv["vmap"])
     mat = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.fromarray(tex_rgb),
                                               metallicFactor=0.0, roughnessFactor=0.75)
-    vis = trimesh.visual.TextureVisuals(uv=uv["uvs"], material=mat)
+    vis = trimesh.visual.TextureVisuals(uv=uvs, material=mat)
     mesh = trimesh.Trimesh(vertices=A, faces=faces, visual=vis, process=False)
     return mesh.export(file_type="glb")
