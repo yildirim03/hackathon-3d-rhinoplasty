@@ -15,8 +15,9 @@ flowchart LR
     A[Vite + Three.js] -->|3 fotoğraf| B[FastAPI]
     B --> C[MediaPipe yüz noktaları + segmentasyon + SAM 2.1 kafa sınırı]
     C --> D[Çok açılı FLAME oturtma]
-    D --> E[Silüetle burun ince ayarı]
-    E --> F[UV doku + GLB]
+    D --> E[Silüetle burun ince ayarı + çene oturtma]
+    E --> N[Kendi eğittiğimiz burun ağı + profil hattı oturtma, fotoğrafla doğrulama]
+    N --> F[UV doku + GLB]
     F -->|GLB + araç ağırlıkları| A
 ```
 
@@ -32,6 +33,11 @@ flowchart LR
 | Profil (±90°, isteğe bağlı) | Tam profilde yüz noktaları güvenilmediği için yalnız silüet kullanılır: kamera, ön kameranın başın dikey ekseni etrafında 90° döndürülmesiyle başlar, burun ucu silüetin uç noktasına taşınır ve silüete hizalanır (ICP). Hizalama tutmazsa ya da MediaPipe fotoğrafı profilden az dönük ölçerse fotoğraf atlanır. Geometriye 1,5 ağırlıkla katılır (sentetik ölçümle seçildi), dokuya katılmaz; modelin profil uyumu (mm) bilgi panelinde gösterilir | `backend/fit.py` |
 | Video (5–10 sn, isteğe bağlı) | Eksik açılar videodan tamamlanır. Ön ve çapraz yuvalar anahtar karelerden seçilir (açıya yakınlık, sonra netlik; açı iki anahtar karenin arasında kaldıysa ara kare çözülür). Profil yuvaları için CUDA varsa video NVDEC ile baştan sona çözülür, saniyede 15 karede baş açısı ölçülür; MediaPipe'ın yüzü kaybettiği dizinin ortası ya da açının doyduğu platonun ortası profil anı sayılır ve yalnız o kare 2048 px çıkarılır (GPU yoksa anahtar karelerden silüetle seçilir). Profiller, yüklenen çapraz fotoğraflarla aynı yöne bakacak şekilde yuvalanır. Geliştirme verisinde burun profil silüet hatası yalnız fotoğrafla 1,1–1,3 mm, video profilleriyle 0,6–0,75 mm (aynı kareler üzerinde ölçüldü) | `backend/video.py`, `backend/autopose.py` |
 | Yanak, çene ve baş arkası | En az iki görünümdeki ten sınırına göre yanak genişliği ve çene yüksekliği yerel olarak ayarlanır (en çok 5 mm). Hizalanmış profilde arka ten sınırı görünüyorsa baş derinliği en çok 7 mm değişir. Görünmüyorsa yüz genişliğine ölçeklenen şablon, düz kalan arkayı tamamlar. | `backend/head_contour.py` |
+| Çene oturtma | Çene ucunun öne çıkıklığı, eğimi ve yüksekliği için üç yerel alan; dudak altından boyuna sönümlenir, dudak/burun/göz/kulak sabit. Ön ve profil silüetine en küçük kareler + adım yarılama; kenar farkını kötüleştiren adım reddedilir (en çok 4–6 mm) | `backend/chin_fit.py` |
+| **Kendi eğittiğimiz burun ağı** | `NoseRegressorV3` (304.591 parametre): fotoğraflardan alınan 96×96, 9 kanallı burun kırpımlarından (parlaklık, gradyan, yüzey normali, görünürlük, UV) 15 yerel anatomik düzeltme (sırt, uç, kolumella, kanatlar, oluklar) tahmin eder, köşe başına en çok 6 mm. FLAME 2023 Open'dan üretilen 640 sentetik kimlik × 6 varyantla ön eğitim + üretim oturtmasından gelen çiftlerle uyarlama (Colab Pro T4). Sentetik testte burun hatası 1,88 → 0,79 mm. Test sırasında kişiye özel eğitim yok. Ayrıntı: [`docs/BURUN_EGITIMI.md`](docs/BURUN_EGITIMI.md) | `backend/learned_nose.py`, `assets/learned_nose/nose-v3.pt` |
+| Fotoğrafla doğrulama | Ağın düzeltmesi sabit kameralarda %25/50/75/100 kuvvetle denenir; görünür burun kenarını ve profili bozmayan aday seçilir, iyileştirmiyorsa FLAME sonucu korunur (`meta.json` → `nose_refinement`) | `backend/nose_validation.py` |
+| Profil hattı oturtma | Kabul edilen ±90° profillerde burun orta hattı ve alt yüz (dudak/çene) fotoğraf kenarına B-spline ile oturtulur (en çok 4 mm, ön silüeti kötüleştirirse geri alınır); ardından profil korumalı burun yüzeyi yumuşatma | `backend/profile_carve.py` |
+| Saç ve kulak | Saç fotoğraftan modellenmez: herkese aynı üslupta kısa saç başlığı. Kulak şablon FLAME kulağıdır (ten renginde, 2,5 mm önde); fotoğraftan kulak oturtma kulak kökünde taşma yaptığı için kapalı | `backend/pipeline.py`, `backend/texture.py` |
 | Doku | Fotoğraflar UV atlasına izdüşürülür; görünürlük (z-buffer), açı ağırlığı, segmentasyon maskesi, yüz bölgesinde saç pikseli reddi, görünümler arası renk eşitleme. İki bantlı harmanlama: renk/ışık görünümler arasında yumuşak geçer, ince ayrıntı (kaş, gözenek) en dik bakan görünümden gelir. Görülmeyen bölge saç/ten rengiyle dolar; ada kenarları normalize bulanıklık ve kenar taşırmayla dikişsiz kalır | `backend/texture.py` |
 | UV atlası | FLAME paketinde UV olmadığı için üretilir: yüz + burun + dudak tek parça harita (mean-value gömme + gerilme azaltma, burunda dikiş yok, atlasın ~%84'ü), kalan parçalar xatlas ile sağ şeride paketlenir. Ölçüm: `scripts/uv_stats.py` | `backend/uvmap.py` |
 | Burun araçları | Kişiye uyarlanmış köşe ağırlık alanları; tarayıcıda anlık uygulanır, sınırda yumuşak sönümlenir | `backend/tools.py`, `frontend/src/viewer.js` |
@@ -140,6 +146,10 @@ Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] 
 - Sol/sağ çaprazda üst dudak silüeti burun düzeltmesinin etki alanı (10 mm) dışında kaldığından birkaç mm önde kalabiliyor; bu alanı tüm yüze açmak burnu kötüleştirdi.
 - Profil fotoğrafı yüz noktası olmadan hizalandığından kamerası kusursuz değil; bu yüzden geometriye düşük ağırlıkla katılır. Sentetik testte burun şekil hatası 3 ve 5 fotoğrafla aynıdır (0,43 mm); gerçek profil fotoğraflarıyla henüz ölçülmedi.
 - Süreler makinenin anlık yüküne duyarlıdır: rasterleştirme GPU'da, dokunun bir kısmı CPU'da. Tarayıcı WebGL ile aynı GPU'yu paylaşınca süre uzar.
+- Sunucu açıldıktan sonraki ilk üretim, GPU çekirdekleri ısınmadığı için ~10 sn daha uzun sürer (RTX 4060 Laptop, 5 fotoğraf: ilk 58 sn, sonraki 44 sn). Zamanlı kullanımdan önce bir deneme üretimi yapın.
+- Burun altı ve burun deliği içi fotoğraflarda az görünür; bazı yüzlerde kolumella çevresinde hafif doku lekesi kalabilir.
+- Saç ve kulak kişiye özgü değildir (bkz. Mimari → Saç ve kulak).
+- Burun sırtı genişliği aracının etkisi önden gölgesiz görüntüde zor seçilir; fark haritasıyla (F16) görülür.
 - Burun ayırt ediciliği: MediaPipe burun noktaları çapraz (45°) açıda ortalama bir buruna doğru kayar (sentetik testte uzun burunda 13–23 px); bu yüzden çapraz görünümde burun ucu/kanat noktaları kullanılmaz, burun şekli silüetten gelir. Ölçüm: `scripts/nose_bench.py`, `scripts/nose_absurd.py`.
 
 ## Git çalışma akışı
@@ -166,6 +176,7 @@ Komut satırından: `.venv\Scripts\python scripts\run_dir.py <klasör> [run_id] 
 | timm, PyTorch Lightning, einops | Pixel3DMM ağının çalıştırılması | Apache 2.0 / Apache 2.0 / MIT |
 | Depth Anything V2 Small (`depth-anything/Depth-Anything-V2-Small-hf`) | 45° görünümde burun iç kenarı için göreli derinlik (deneysel, varsayılan kapalı) | Apache 2.0 (yalnız Small; Base/Large CC BY-NC) |
 | Hugging Face transformers, safetensors, huggingface-hub | Depth Anything modelinin yüklenmesi ve çalıştırılması | Apache 2.0 |
+| NoseRegressorV3 (takımımızın eğittiği ağ, `assets/learned_nose/nose-v3.pt`) | Burun düzeltmesi | Kendi çalışmamız; eğitim verisi FLAME 2023 Open'dan sentetik üretildi (CC-BY-4.0), gönüllü fotoğrafı kullanılmadı |
 | PyTorch | Optimizasyon | BSD-3 |
 | xatlas (python-xatlas) | UV atlası | MIT |
 | PyAV (`av`, FFmpeg) | Video kare çözümleme (NVDEC donanım hızlandırma) | BSD-3; birlikte gelen FFmpeg kütüphaneleri LGPL/GPL |
