@@ -187,7 +187,7 @@ def _side_visible(vt, faces, T0):
 
 def _texel_regions(uv, F, B):
     """Her geçerli texel için bölge etiketleri, sürekli barycentric ağırlıklar ve 3B ten komşuluk grafı."""
-    if "r8" not in _region_cache:
+    if "r9" not in _region_cache:
         from scipy.spatial import cKDTree
 
         from .fit import get_flame
@@ -201,6 +201,8 @@ def _texel_regions(uv, F, B):
         lab[m["scalp"]] = 1
         lab[m["left_eyeball"]] = 2
         lab[m["right_eyeball"]] = 2
+        eyeball_v = (lab == 2)
+        eyeball_face = eyeball_v[flame.faces].all(1)
 
         face = np.zeros(n, bool)
         face[m["face"]] = True
@@ -228,8 +230,13 @@ def _texel_regions(uv, F, B):
         full_adj, full_deg = _build_adj(n, flame.faces)
         lower_nose = np.zeros(n, bool)
         lower_nose[m["nose"]] = vt[m["nose"], 1] < vt[V_NOSE_TIP, 1] + 0.008
-        delight_v = np.where(detail, 0.25, np.where(lower_nose, 0.15, 1.0)).astype(np.float32)
+        # Göz küresi, göz kapağı ve dudaklarda yapay delighting sıfırlanır (iris ve dudak kontrastı korunur)
+        delight_v = np.where(detail, 0.0, np.where(lower_nose, 0.15, 1.0)).astype(np.float32)
         hl_v = np.where(pure_skin & ~lower_nose, 1.0, np.where(lower_nose, 0.15, 0.0)).astype(np.float32)
+        lip_v = np.zeros(n, np.float32)
+        lip_v[m["lips"]] = 1.0
+        d_eyeball = cKDTree(vt[eyeball_v]).query(vt)[0]
+        eye_lid_v = (np.isin(np.arange(n), m["eye_region"]) & ~eyeball_v).astype(np.float32) * _smoothstep(0.010, 0.002, d_eyeball)
 
         nose_v = np.zeros(n, bool)
         nose_v[m["nose"]] = True
@@ -248,6 +255,9 @@ def _texel_regions(uv, F, B):
             delight_v = 0.5 * delight_v + 0.5 * (full_adj @ delight_v) / np.maximum(full_deg, 1.0)
             hl_v = 0.5 * hl_v + 0.5 * (full_adj @ hl_v) / np.maximum(full_deg, 1.0)
             nose_w_v = 0.5 * nose_w_v + 0.5 * (full_adj @ nose_w_v) / np.maximum(full_deg, 1.0)
+        for _ in range(2):
+            lip_v = 0.5 * lip_v + 0.5 * (full_adj @ lip_v) / np.maximum(full_deg, 1.0)
+            eye_lid_v = 0.5 * eye_lid_v + 0.5 * (full_adj @ eye_lid_v) / np.maximum(full_deg, 1.0)
 
         reject_hair_v = np.where(
             face,
@@ -262,6 +272,8 @@ def _texel_regions(uv, F, B):
         hair_prob = (hp_v[tv] * B).sum(1).astype(np.float32)
         delight_w = (delight_v[tv] * B).sum(1).astype(np.float32)
         hl_w = (hl_v[tv] * B).sum(1).astype(np.float32)
+        lip_w = (lip_v[tv] * B).sum(1).astype(np.float32)
+        eye_lid_w = (eye_lid_v[tv] * B).sum(1).astype(np.float32)
         reject_hair_w = (reject_hair_v[tv] * B).sum(1).astype(np.float32)
 
         # burun deliği boşluğu: burun çevresi kutusunun dış bükey zarfına göre derinlik
@@ -298,12 +310,15 @@ def _texel_regions(uv, F, B):
         # ışık alan burun teni (referans parlaklık): burun, öne/yukarı bakan, alt yüz değil
         lit_v = (nose_v & (nrm[:, 1] > -0.1) & (nrm[:, 2] > 0.3)).astype(np.float32)
 
-        _region_cache["r8"] = dict(
+        _region_cache["r9"] = dict(
             region=lab[tv[:, 0]],
+            eyeball_face=eyeball_face,
             face_tx=face[tv].all(1),
             pure_skin_tx=pure_skin[tv].all(1),
             delight_w=delight_w,
             hl_w=hl_w,
+            lip_w=lip_w,
+            eye_lid_w=eye_lid_w,
             reject_hair_w=reject_hair_w,
             hair_prob=hair_prob,
             ear_tx=np.isin(tv, ear_v).all(1),
@@ -317,7 +332,7 @@ def _texel_regions(uv, F, B):
             skin_adj=skin_adj,
             skin_deg=skin_deg,
         )
-    return _region_cache["r8"]
+    return _region_cache["r9"]
 
 
 def _feather(vis, valid, face_vf_blur, rest_vf_blur):
@@ -457,8 +472,8 @@ def _multiband(cols, ws, valid):
     return np.clip(out[valid], 0.0, 1.0).astype(np.float32)
 
 
-def _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region):
-    """Üçgen-sınırsız, burun-altı korumalı SH dengeleme + sürekli parlama onarımı."""
+def _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region, lip_w=None):
+    """Üçgen-sınırsız, burun-altı korumalı SH dengeleme + sürekli parlama ve dudak beyaz benek onarımı."""
     seen = Wsum > 0.25
     fit_mask = seen & pure_skin_tx
     if fit_mask.sum() < 400:
@@ -529,6 +544,32 @@ def _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region):
             C[ten] = np.clip(new_chroma * Y_new[:, None], 0.0, 1.0)
         else:
             C[ten] = np.clip(C_ten * (Y_new / np.maximum(Y_ten, 1e-4))[:, None], 0.0, 1.0)
+
+    # Dudak/ağız çevresi yapay beyaz flaş/nem parlama noktalarını doğal dudak tonuna çek
+    if lip_w is not None:
+        lip_ref = seen & (lip_w > 0.65)
+        if lip_ref.sum() >= 150:
+            C_lr = C[lip_ref]
+            Y_lr = 0.2126 * C_lr[:, 0] + 0.7152 * C_lr[:, 1] + 0.0722 * C_lr[:, 2]
+            y_l85 = float(np.percentile(Y_lr, 85))
+            y_lmed = float(np.median(Y_lr))
+            y_thr = max(y_l85, 1.38 * y_lmed)
+            non_hl_l = (Y_lr <= y_l85) & (Y_lr > 0.015)
+            if non_hl_l.any():
+                l_col = np.median(C_lr[non_hl_l][::4], 0)
+                l_y = max(float(0.2126 * l_col[0] + 0.7152 * l_col[1] + 0.0722 * l_col[2]), 1e-4)
+                l_chroma = (l_col / l_y).astype(np.float32)
+                lip_app = seen & (lip_w > 0.15)
+                C_la = C[lip_app]
+                Y_la = 0.2126 * C_la[:, 0] + 0.7152 * C_la[:, 1] + 0.0722 * C_la[:, 2]
+                mx_l = C_la.max(1)
+                sat_l = (mx_l - C_la.min(1)) / (mx_l + 1e-4)
+                kl = lip_w[lip_app] * _smoothstep(0.0, 0.08, Y_la - y_thr) * _smoothstep(0.22, 0.08, sat_l)
+                if np.any(kl > 1e-3):
+                    Y_lnew = Y_la - 0.65 * kl * np.maximum(Y_la - y_thr, 0.0)
+                    cur_lc = C_la / np.maximum(Y_la, 1e-4)[:, None]
+                    bkl = (0.75 * kl)[:, None]
+                    C[lip_app] = np.clip(((1.0 - bkl) * cur_lc + bkl * l_chroma[None, :]) * Y_lnew[:, None], 0.0, 1.0)
     return C
 
 
@@ -682,8 +723,11 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     pure_skin_tx = reg["pure_skin_tx"]
     delight_w = reg["delight_w"]
     hl_w = reg["hl_w"]
+    lip_w = reg["lip_w"]
+    eye_lid_w = reg["eye_lid_w"]
     reject_hair_w = reg["reject_hair_w"]
     hair_prob = reg["hair_prob"]
+    eye_tx = region == 2
 
     split_x = int(TEX_SIZE * FACE_FRAC)
     face_chart_map = np.zeros(valid.shape, bool)
@@ -700,10 +744,13 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     lat = np.clip((np.abs(N[:, 0]) - PROFILE_SIDE_NX) / 0.25, 0.0, 1.0)
     side_w = (lat * lat * (3 - 2 * lat)).astype(np.float32)
     # göz çevresi hariç: profil kamerası birkaç px kaymışsa göz köşesinde hayalet kapak çizgisi bırakıyordu (kisi2)
-    eye_p = P[reg["region"] == 2]
-    if len(eye_p):
+    eye_tv = reg["tv"][reg["region"] == 2]
+    if len(eye_tv):
         from scipy.spatial import cKDTree
-        de = cKDTree(eye_p[::17]).query(P)[0] * 1000.0
+
+        eye_v = np.unique(eye_tv)
+        de_v = (cKDTree(verts[eye_v]).query(verts)[0] * 1000.0).astype(np.float32)
+        de = (de_v[reg["tv"]] * B).sum(1)
         g = np.clip((de - PROFILE_SIDE_EYE_MM) / 10.0, 0.0, 1.0)
         side_w *= (g * g * (3 - 2 * g)).astype(np.float32)
     cols, vis_raw_list, hair_hit_list, vis_clean_list, cos_w_list = [], [], [], [], []
@@ -740,7 +787,9 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         if nose_only[vi]:
             cos_w_list.append(np.clip((cos - 0.45) / 0.55, 0.0, 1.0) ** 2.5)
         else:
-            cos_w_list.append(np.clip((cos - 0.14) / 0.86, 0.0, 1.0) ** 3.2)
+            c_base = np.clip((cos - 0.14) / 0.86, 0.0, 1.0)
+            cw = c_base ** (3.2 + 2.0 * eye_lid_w)
+            cos_w_list.append(cw.astype(np.float32))
         vis_raw_list.append(vis_raw)
         hair_hit_list.append(hair_hit)
         vc = vis_raw & ~(hair_hit & (reject_hair_w > 0.5))
@@ -774,18 +823,22 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     # Göz küresi yalnız en önden bakan kameradan: kişi her fotoğrafta kameraya bakıyor, FLAME göz küresi ise
     # hep düz ileri bakıyor. 45° fotoğraflar küre önüne beyaz sklerayı, ön fotoğraf irisi yansıtıyordu;
     # harmanlama irisi süt beyazı/griye çeviriyordu (p1, batu).
-    eye_tx = region == 2
+    front_cam_idx = 0
     if eye_tx.any() and len(cams) > 1:
         c0 = verts.mean(0)
         fz = [((cam.center() - c0) / (np.linalg.norm(cam.center() - c0) + 1e-12))[2] for cam in cams]
-        front = int(np.argmax(fz))
+        front_cam_idx = int(np.argmax(fz))
         for vi in range(len(cams)):
-            if vi != front:
+            if vi != front_cam_idx:
                 ws[vi] = np.where(eye_tx, 0.0, ws[vi]).astype(np.float32)
 
     Wsum = np.sum(ws, 0)
     C = _multiband(cols, ws, valid)
-    C = _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region)
+    if eye_tx.any() and len(cams) > 0:
+        # Ön kamerada net görünen göz küresi texellerinde multiband bulanıklığı atlanıp iris keskinliği korunur
+        eye_direct = eye_tx & vis_raw_list[front_cam_idx] & (ws[front_cam_idx] > 0.04)
+        C[eye_direct] = cols[front_cam_idx][eye_direct]
+    C = _delight_face(C, N, Wsum, pure_skin_tx, face_tx, delight_w, hl_w, region, lip_w=lip_w)
 
     tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.float32)
     wt = np.zeros((TEX_SIZE, TEX_SIZE), np.float32)
@@ -832,7 +885,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     scalp_map[valid] = region == 1
     a = np.where(scalp_map, a_scalp, a)
     eye = np.zeros(valid.shape, bool)
-    eye[valid] = region == 2
+    eye[valid] = eye_tx
     a = np.where(eye, 1.0, a)[..., None]
     out = a * out + (1.0 - a) * fill_full
 

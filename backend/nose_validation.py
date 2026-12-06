@@ -161,59 +161,42 @@ def select_nose_correction(base, proposal, flame, masks, views, cameras, outline
 
     d_sag, d_cor = _split_sagittal_coronal(base, direction)
 
-    # Stage 1: select sagittal fraction strictly by visible outline gain (v2) or calibrated safe bounds (v3).
+    # Stage 1: select sagittal fraction strictly by visible outline gain without regressing profiles or front landmarks.
     sag_mesh, best_errors, f_sag = base, base_errors, 0.0
-    if not allow_coronal_prior:
-        if evidence:
-            for fraction in FRACTIONS:
-                cand = base + fraction * d_sag
-                errors = valid_candidate(cand)
-                if errors is not None and errors.mean() <= best_errors.mean() - MIN_GAIN_MM:
-                    sag_mesh, best_errors, f_sag = cand, errors, fraction
-    else:
-        if evidence:
-            best_mean = float(base_errors.mean()) - 0.015
-            for fraction in FRACTIONS:
-                cand = base + fraction * d_sag
-                errors = valid_candidate(cand, max_view_reg=0.45, max_prof_reg=0.42,
-                                         max_tip_reg=0.38, max_front_reg=2.40)
-                if errors is not None and float(errors.mean()) <= best_mean + 0.01:
-                    sag_mesh, best_errors, f_sag = cand, errors, fraction
-                    best_mean = min(best_mean, float(errors.mean()))
-        if f_sag == 0.0 and np.linalg.norm(d_sag, axis=1).max() * 1000.0 >= 0.35:
-            for fraction in (0.75, 0.5, 0.25):
-                cand = base + fraction * d_sag
-                errors = valid_candidate(cand, max_view_reg=0.30, max_prof_reg=0.38,
-                                         max_tip_reg=0.35, max_front_reg=2.20)
-                if errors is None:
-                    continue
-                if not evidence or float(errors.mean()) <= float(base_errors.mean()) + 0.12:
-                    sag_mesh, best_errors, f_sag = cand, errors, fraction
-                    break
+    if evidence:
+        v_reg = 0.35 if allow_coronal_prior else MAX_VIEW_REGRESSION_MM
+        p_reg = 0.25 if allow_coronal_prior else MAX_PROFILE_REGRESSION_MM
+        t_reg = 0.25 if allow_coronal_prior else MAX_PROFILE_TIP_REGRESSION_MM
+        f_reg = 1.80 if allow_coronal_prior else MAX_FRONT_REGRESSION_MM
+        for fraction in FRACTIONS:
+            cand = base + fraction * d_sag
+            errors = valid_candidate(cand, max_view_reg=v_reg, max_prof_reg=p_reg,
+                                     max_tip_reg=t_reg, max_front_reg=f_reg)
+            thresh = float(base_errors.mean()) - 0.015 if f_sag == 0.0 else float(best_errors.mean()) - 0.005
+            if errors is not None and float(errors.mean()) <= thresh:
+                sag_mesh, best_errors, f_sag = cand, errors, fraction
 
     # Stage 2: independently test bilateral coronal/alar refinement (width, asymmetry, groove, rim)
-    # on top of sag_mesh without ever regressing accepted 90° profiles or visible outlines.
+    # on top of sag_mesh without regressing accepted 90° profiles, visible outlines, or front nose points.
     best, f_cor = sag_mesh, 0.0
     if np.linalg.norm(d_cor, axis=1).max() * 1000.0 >= 0.35:
-        if allow_coronal_prior:
-            base_m = float(base_errors.mean()) if len(base_errors) else 0.0
-            cur_m = float(best_errors.mean()) if len(best_errors) else 0.0
-            for fraction in (0.75, 0.5, 0.25):
-                cand = sag_mesh + fraction * d_cor
-                errors = valid_candidate(cand, max_view_reg=0.32, max_prof_reg=0.40,
-                                         max_tip_reg=0.38, max_front_reg=2.40)
-                if errors is None:
-                    continue
-                if not evidence or float(errors.mean()) <= max(base_m + 0.14, cur_m + 0.08):
-                    best, best_errors, f_cor = cand, errors, fraction
-                    break
-        elif evidence:
+        if evidence:
+            cur_m = float(best_errors.mean())
+            limit = cur_m - 0.015 if not allow_coronal_prior else cur_m + 0.005
             for fraction in FRACTIONS:
                 cand = sag_mesh + fraction * d_cor
-                errors = valid_candidate(cand, max_view_reg=0.08, max_prof_reg=0.08,
-                                         max_tip_reg=0.05, max_front_reg=1.10)
-                if errors is not None and errors.mean() <= best_errors.mean() - 0.015:
+                errors = valid_candidate(cand, max_view_reg=0.20, max_prof_reg=0.18,
+                                         max_tip_reg=0.15, max_front_reg=1.20)
+                if errors is not None and float(errors.mean()) <= limit:
                     best, best_errors, f_cor = cand, errors, fraction
+                    limit = min(limit, float(errors.mean()))
+        elif allow_coronal_prior and front_args is not None:
+            for fraction in (0.5, 0.25):
+                cand = sag_mesh + fraction * d_cor
+                errors = valid_candidate(cand, max_prof_reg=0.12, max_tip_reg=0.08, max_front_reg=0.35)
+                if errors is not None:
+                    best, best_errors, f_cor = cand, errors, fraction
+                    break
 
     chosen = max(f_sag, f_cor)
     if chosen == 0.0:

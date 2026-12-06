@@ -242,8 +242,18 @@ async function safeJson(res) {
   }
 }
 
+function clearRunUrlParams() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("run") && !url.searchParams.has("beforeTex")) return;
+  url.searchParams.delete("run");
+  url.searchParams.delete("beforeTex");
+  const next = `${url.pathname}${url.search ? url.search : ""}${url.hash}`;
+  window.history.replaceState(null, "", next);
+}
+
 let runId = null, meta = null, totalSec = 0;
 $("#btn-build").addEventListener("click", async () => {
+  clearRunUrlParams();
   $("#btn-build").disabled = true;
   $("#build-error").classList.add("hidden");
   $("#progress").classList.remove("hidden");
@@ -390,8 +400,8 @@ function placeHandle() { $("#curtain-handle").style.left = `${viewer.split * 100
   h.addEventListener("pointerup", () => (drag = false));
 })();
 
-async function openEditor() {
-  await viewer.load(`/api/runs/${runId}/model.glb`, meta);
+async function openEditor({ fromUrlRun = false } = {}) {
+  await viewer.load(`/api/runs/${runId}/model.glb`, meta, { useBeforeTex: fromUrlRun });
   anchors = buildAnchorIndices(viewer.base, meta.keypoints);
   values = {}; history = [];
   showDiff = false;
@@ -504,6 +514,7 @@ function resetUploads() {
 }
 
 $("#btn-new").addEventListener("click", () => {
+  clearRunUrlParams();
   resetUploads();
   $("#editor-screen").classList.add("hidden");
   $("#upload-screen").classList.remove("hidden");
@@ -528,7 +539,7 @@ if (qRun) {
   fetch(`/api/runs/${qRun}/meta.json`).then((r) => r.json()).then(async (m) => {
     meta = m;
     totalSec = m.timings.total;
-    await openEditor();
+    await openEditor({ fromUrlRun: true });
     renderInfo();
   });
 }

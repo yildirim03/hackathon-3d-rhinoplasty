@@ -1,4 +1,5 @@
 """FastAPI sunucusu. Çalıştırma: .venv\\Scripts\\python -m uvicorn backend.server:app --port 8000"""
+import re
 import shutil
 import threading
 from contextlib import asynccontextmanager
@@ -142,9 +143,12 @@ def job_status(jid: str):
     return j
 
 
+_VALID_RID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
 @app.get("/api/runs/{rid}/{name}")
 def run_file(rid: str, name: str):
-    if name not in ("model.glb", "meta.json", "texture.jpg") or not rid.isalnum():
+    if name not in ("model.glb", "meta.json", "texture.jpg") or not _VALID_RID.fullmatch(rid):
         raise HTTPException(404)
     p = RUNS / rid / name
     if not p.exists():
@@ -152,10 +156,17 @@ def run_file(rid: str, name: str):
     return FileResponse(p)
 
 
+@app.get("/api/assets/region-pbr.png")
+def region_pbr_asset():
+    from .uvmap import get_region_pbr_path
+
+    return FileResponse(get_region_pbr_path(), media_type="image/png")
+
+
 @app.delete("/api/runs/{rid}")
 def delete_run(rid: str):
     """Kişisel veriyi sil (fotoğraflardan üretilen model ve doku)."""
-    if not rid.isalnum():
+    if not _VALID_RID.fullmatch(rid):
         raise HTTPException(400)
     shutil.rmtree(RUNS / rid, ignore_errors=True)
     JOBS.pop(rid, None)

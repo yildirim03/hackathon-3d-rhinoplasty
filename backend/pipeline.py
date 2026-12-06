@@ -466,6 +466,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     if ear_fit is not None:
         meta["ear_fit"] = ear_fit
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     progress("Hazır", 1.0)
     log(f"[{run_id}] süreler: {meta['timings']}")
     return meta

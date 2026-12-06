@@ -86,7 +86,7 @@ export class Viewer {
     this.dirty = true;
   }
 
-  async load(glbUrl, meta) {
+  async load(glbUrl, meta, { useBeforeTex = false } = {}) {
     const gltf = await new GLTFLoader().loadAsync(glbUrl);
     let src = null;
     gltf.scene.traverse((o) => { if (o.isMesh && !src) src = o; });
@@ -96,12 +96,24 @@ export class Viewer {
     tex.anisotropy = 8;
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
+    if (!this._regionPbrTex) {
+      try {
+        const rp = await new THREE.TextureLoader().loadAsync("/api/assets/region-pbr.png");
+        rp.flipY = tex.flipY;
+        rp.colorSpace = THREE.NoColorSpace;
+        rp.minFilter = THREE.LinearMipmapLinearFilter;
+        rp.generateMipmaps = true;
+        this._regionPbrTex = rp;
+      } catch {
+        this._regionPbrTex = null;
+      }
+    }
     const nextBumpCache = {};
-    const mat = createSkinMaterial(tex, this.skinPreset, nextBumpCache);
+    const mat = createSkinMaterial(tex, this.skinPreset, nextBumpCache, this._regionPbrTex);
     const matAfter = mat.clone();
     let beforeTex = null;
     let nextBeforeBumpCache = null;
-    const beforeRunId = readBeforeTextureRunId();
+    const beforeRunId = useBeforeTex ? readBeforeTextureRunId(meta?.id) : null;
     if (beforeRunId) {
       try {
         beforeTex = await new THREE.TextureLoader().loadAsync(`/api/runs/${beforeRunId}/texture.jpg`);
@@ -112,7 +124,7 @@ export class Viewer {
         beforeTex.minFilter = THREE.LinearMipmapLinearFilter;
         nextBeforeBumpCache = {};
         mat.map = beforeTex;
-        applyMaterialPreset(mat, beforeTex, this.skinPreset, nextBeforeBumpCache);
+        applyMaterialPreset(mat, beforeTex, this.skinPreset, nextBeforeBumpCache, this._regionPbrTex);
       } catch {
         beforeTex = null;
         nextBeforeBumpCache = null;
@@ -315,8 +327,8 @@ export class Viewer {
     if (this.before && this.after && this._baseTex) {
       const bTex = this._beforeTex || this._baseTex;
       const bCache = this._beforeTex ? this._beforeBumpCache : this._bumpCache;
-      applyMaterialPreset(this.before.material, bTex, this.skinPreset, bCache);
-      applyMaterialPreset(this.after.material, this._baseTex, this.skinPreset, this._bumpCache);
+      applyMaterialPreset(this.before.material, bTex, this.skinPreset, bCache, this._regionPbrTex);
+      applyMaterialPreset(this.after.material, this._baseTex, this.skinPreset, this._bumpCache, this._regionPbrTex);
     }
     this._updateLightsForCamera();
     this.dirty = true;

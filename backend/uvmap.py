@@ -268,6 +268,97 @@ def _raster_cache():
     return CACHE / f"uv_raster_v{UV_VERSION}_{TEX_SIZE}.npz"
 
 
+REGION_PBR_CACHE = CACHE / f"region_pbr_v{UV_VERSION}_512.png"
+
+
+def get_region_pbr_path():
+    """Kanonik FLAME maskelerinden 512x512 bölgesel PBR haritası (R: mikro-bump maskesi, G: roughness)."""
+    if REGION_PBR_CACHE.exists():
+        return REGION_PBR_CACHE
+    import cv2
+    from PIL import Image
+
+    uv = load_uv_atlas()
+    flame = FLAME()
+    vt = flame.v_template.numpy().astype(np.float64)
+    n = len(vt)
+    m = load_masks()
+    faces = flame.faces.astype(np.int64)
+
+    # Komşuluk grafı (3 iterasyon yumuşatma için)
+    from scipy.sparse import coo_matrix
+
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    edges = np.unique(np.concatenate([edges, edges[:, ::-1]]), axis=0)
+    adj = coo_matrix((np.ones(len(edges), np.float32), (edges[:, 0], edges[:, 1])), shape=(n, n)).tocsr()
+    deg = np.maximum(np.asarray(adj.sum(1)).ravel().astype(np.float32), 1.0)
+
+    def _mask(k):
+        b = np.zeros(n, bool)
+        b[m[k]] = True
+        return b
+
+    eye_ball = _mask("left_eyeball") | _mask("right_eyeball")
+    eye_reg = _mask("eye_region") & ~eye_ball
+    lips = _mask("lips")
+    nose = _mask("nose")
+    scalp = _mask("scalp")
+    neck = _mask("neck")
+    ears = _mask("left_ear") | _mask("right_ear")
+    face = _mask("face") & ~scalp
+
+    # R: mikro-bump maskesi (yalnız saf yüz/burun teni = 1.0; dudak, göz, göz çevresi, saç = 0.0)
+    bump_v = (face & ~eye_ball & ~eye_reg & ~lips & ~ears).astype(np.float32)
+    # G: fiziksel roughness (cilt 0.72, burun 0.68, dudak 0.64, göz küresi 0.34, göz çevresi 0.78, saç/kulak/boyun 0.88)
+    rough_v = np.full(n, 0.72, np.float32)
+    rough_v[nose] = 0.68
+    rough_v[lips] = 0.64
+    rough_v[eye_reg] = 0.78
+    rough_v[ears | neck | scalp] = 0.88
+    rough_v[eye_ball] = 0.34
+
+    # Göz küresini izole tutup cilt/dudak/göz çevresi geçişlerini yumuşat
+    non_eye = (~eye_ball).astype(np.float32)
+    adj_ne = adj.multiply(non_eye[:, None]).multiply(non_eye[None, :])
+    deg_ne = np.maximum(np.asarray(adj_ne.sum(1)).ravel().astype(np.float32), 1.0)
+    for _ in range(3):
+        bump_v = 0.5 * bump_v + 0.5 * (adj @ bump_v) / deg
+        r_s = 0.5 * rough_v + 0.5 * (adj_ne @ rough_v) / deg_ne
+        rough_v = np.where(eye_ball, 0.34, r_s)
+
+    S = 512
+    xy = np.stack([uv["uvs"][:, 0] * S, (1.0 - uv["uvs"][:, 1]) * S], 1)
+    fid, bary, _ = rasterize(xy, np.zeros(len(xy)), uv["faces"], S, S)
+    valid = fid >= 0
+    tv = uv["vmap"][uv["faces"][fid[valid]]]
+    bv = bary[valid].astype(np.float32)
+
+    img = np.zeros((S, S, 3), np.float32)
+    img[..., 0] = 0.0
+    img[..., 1] = 0.72
+    img[..., 2] = 1.0
+    r_vals = (bump_v[tv] * bv).sum(1)
+    g_vals = (rough_v[tv] * bv).sum(1)
+    img[valid, 0] = np.clip(r_vals, 0.0, 1.0)
+    img[valid, 1] = np.clip(g_vals, 0.0, 1.0)
+
+    # 6 px ada taşırma
+    mask = valid.copy()
+    for _ in range(6):
+        mf = mask.astype(np.float32)
+        den = cv2.boxFilter(mf, -1, (3, 3), normalize=False)
+        num = cv2.boxFilter(img * mf[..., None], -1, (3, 3), normalize=False)
+        grow = (~mask) & (den > 1e-4)
+        if not grow.any():
+            break
+        img[grow] = num[grow] / den[grow, None]
+        mask |= grow
+
+    out_u8 = np.clip(np.round(img * 255.0), 0, 255).astype(np.uint8)
+    Image.fromarray(out_u8).save(REGION_PBR_CACHE)
+    return REGION_PBR_CACHE
+
+
 def load_uv_atlas():
     """vmap: atlas köşesi -> FLAME köşesi, faces: atlas üçgenleri, uvs: (A,2) [0,1] (v yukarı)."""
     global _cached

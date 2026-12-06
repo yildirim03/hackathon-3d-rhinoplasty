@@ -8,19 +8,20 @@ const NATURAL_SCENE = {
   toneMapping: THREE.NeutralToneMapping,
   exposure: { dark: 0.98, light: 0.96 },
   envBlur: 0.08,
-  envIntensity: 0.28,
-  hemi: { sky: 0xfffaf5, ground: 0xd4b5a0, intensity: 0.84 },
-  key: { color: 0xfff6ec, intensity: 0.82, offset: [0.85, 0.42, 0.40] },
-  fill: { color: 0xf7f2ec, intensity: 0.36, offset: [0.72, -0.55, 0.12] },
-  rim: { color: 0xfff3e6, intensity: { dark: 0.30, light: 0.18 }, offset: [-0.82, -0.34, 0.40] },
+  envIntensity: 0.22,
+  hemi: { sky: 0xfffaf5, ground: 0xd4b5a0, intensity: 0.86 },
+  key: { color: 0xfff6ec, intensity: 0.80, offset: [0.85, 0.42, 0.40] },
+  fill: { color: 0xf7f2ec, intensity: 0.38, offset: [0.72, -0.55, 0.12] },
+  rim: { color: 0xfff3e6, intensity: { dark: 0.28, light: 0.16 }, offset: [-0.82, -0.34, 0.40] },
   material: {
-    roughness: 0.62,
+    roughness: 0.70,
+    roughnessWithMap: 1.0,
     metalness: 0,
-    specularIntensity: 0.32,
+    specularIntensity: 0.24,
     clearcoat: 0.0,
     clearcoatRoughness: 0.42,
-    sheen: 0.20,
-    sheenRoughness: 0.85,
+    sheen: 0.12,
+    sheenRoughness: 0.88,
     sheenColor: 0xf5d6c6,
   },
 };
@@ -30,13 +31,15 @@ export const SKIN_PRESETS = {
     id: "natural",
     label: "Doğal (Yeni)",
     ...NATURAL_SCENE,
+    useRegionRoughness: true,
     bumpMode: "soft",
-    bumpScale: 0.00022,
+    bumpScale: 0.00018,
   },
   "natural-nobump": {
     id: "natural-nobump",
     label: "Bump Kapalı",
     ...NATURAL_SCENE,
+    useRegionRoughness: true,
     bumpMode: "off",
     bumpScale: 0,
   },
@@ -61,6 +64,7 @@ export const SKIN_PRESETS = {
       sheenRoughness: 0.78,
       sheenColor: 0xffd9c7,
     },
+    useRegionRoughness: false,
     bumpMode: "legacy",
     bumpScale: 0.00075,
   },
@@ -86,10 +90,13 @@ export function isSkinDebugEnabled() {
   return flag("debug") || flag("skinDebug") || params.has("skin") || params.has("beforeTex");
 }
 
-export function readBeforeTextureRunId() {
+export function readBeforeTextureRunId(currentRunId = null) {
   if (typeof window === "undefined" || !window.location) return null;
-  const raw = new URLSearchParams(window.location.search).get("beforeTex");
-  return raw && /^[a-zA-Z0-9]+$/.test(raw) ? raw : null;
+  const params = new URLSearchParams(window.location.search);
+  const urlRun = params.get("run");
+  if (!urlRun || (currentRunId && urlRun !== currentRunId)) return null;
+  const raw = params.get("beforeTex");
+  return raw && /^[a-zA-Z0-9_-]+$/.test(raw) ? raw : null;
 }
 
 function setNeutralPixel(data, idx) {
@@ -99,7 +106,7 @@ function setNeutralPixel(data, idx) {
   data[idx + 3] = 255;
 }
 
-export function buildMicroBumpTexture(tex, mode = "soft") {
+export function buildMicroBumpTexture(tex, mode = "soft", regionImg = null) {
   if (mode === "off") return null;
   const img = tex?.image;
   if (!img || typeof document === "undefined") return null;
@@ -116,6 +123,16 @@ export function buildMicroBumpTexture(tex, mode = "soft") {
     const luma = new Float32Array(sz * sz);
     for (let i = 0; i < luma.length; i++) {
       luma[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    }
+
+    let regMask = null;
+    if (!isLegacy && regionImg) {
+      const rc = document.createElement("canvas");
+      rc.width = sz;
+      rc.height = sz;
+      const rctx = rc.getContext("2d", { willReadFrequently: true });
+      rctx.drawImage(regionImg, 0, 0, sz, sz);
+      regMask = rctx.getImageData(0, 0, sz, sz).data;
     }
 
     if (isLegacy) {
@@ -147,7 +164,8 @@ export function buildMicroBumpTexture(tex, mode = "soft") {
           const grad = Math.abs(luma[i + 1] - luma[i - 1]) + Math.abs(luma[i + sz] - luma[i - sz]);
           const atten = 1 / (1 + (grad / 18) ** 2);
           const fade = x >= fadeStart ? Math.max(0, Math.min(1, (faceMaxX - x) / 16)) : 1;
-          const delta = Math.tanh((hp * 1.15 * atten) / 14) * 14 * fade;
+          const regW = regMask ? regMask[i * 4] / 255 : 1;
+          const delta = Math.tanh((hp * 1.15 * atten) / 14) * 14 * fade * regW;
           const v = Math.max(0, Math.min(255, Math.round(128 + delta)));
           d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
           d[i * 4 + 3] = 255;
@@ -167,13 +185,14 @@ export function buildMicroBumpTexture(tex, mode = "soft") {
   }
 }
 
-export function getOrBuildBump(tex, mode, cache) {
+export function getOrBuildBump(tex, mode, cache, regionImg = null) {
   if (mode === "off") return null;
-  if (!cache) return buildMicroBumpTexture(tex, mode);
-  if (!(mode in cache)) {
-    cache[mode] = buildMicroBumpTexture(tex, mode);
+  const key = regionImg && mode !== "legacy" ? `${mode}_reg` : mode;
+  if (!cache) return buildMicroBumpTexture(tex, mode, regionImg);
+  if (!(key in cache)) {
+    cache[key] = buildMicroBumpTexture(tex, mode, regionImg);
   }
-  return cache[mode];
+  return cache[key];
 }
 
 export function disposeBumpCache(cache) {
@@ -184,11 +203,14 @@ export function disposeBumpCache(cache) {
   }
 }
 
-export function applyMaterialPreset(mat, tex, presetId, bumpCache) {
+export function applyMaterialPreset(mat, tex, presetId, bumpCache, regionPbrTex = null) {
   const preset = SKIN_PRESETS[resolveSkinPreset(presetId)];
   const m = preset.material;
-  const bumpTex = getOrBuildBump(tex, preset.bumpMode, bumpCache);
-  mat.roughness = m.roughness;
+  const regImg = preset.useRegionRoughness ? regionPbrTex?.image || null : null;
+  const bumpTex = getOrBuildBump(tex, preset.bumpMode, bumpCache, regImg);
+  const useRMap = Boolean(preset.useRegionRoughness && regionPbrTex);
+  mat.roughnessMap = useRMap ? regionPbrTex : null;
+  mat.roughness = useRMap && m.roughnessWithMap !== undefined ? m.roughnessWithMap : m.roughness;
   mat.metalness = m.metalness;
   mat.specularIntensity = m.specularIntensity;
   mat.clearcoat = m.clearcoat;
@@ -202,9 +224,9 @@ export function applyMaterialPreset(mat, tex, presetId, bumpCache) {
   return mat;
 }
 
-export function createSkinMaterial(tex, presetId, bumpCache) {
+export function createSkinMaterial(tex, presetId, bumpCache, regionPbrTex = null) {
   const mat = new THREE.MeshPhysicalMaterial({ map: tex });
-  return applyMaterialPreset(mat, tex, presetId, bumpCache);
+  return applyMaterialPreset(mat, tex, presetId, bumpCache, regionPbrTex);
 }
 
 function createSwitchBar(container, onSelect) {
