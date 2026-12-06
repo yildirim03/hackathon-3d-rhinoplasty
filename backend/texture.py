@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-from .config import TEX_SIZE, V_NOSE_TIP
+from .config import TEX_SIZE, V_NOSE_TIP, V_SUBNASALE
 from .flame import vertex_normals
 from .raster import rasterize
 from .uvmap import FACE_FRAC
@@ -21,6 +21,19 @@ VIS_FEATHER_REST = 3.0  # texel; sağ şerit adalarında yumuşatma (ortak diki�
 # kulak medyan parlaklığının bu oranından koyu örnek atılır; boşluk komşu kulak renginden dolar.
 EAR_DARK_FRAC = 0.30
 PROFILE_NOSE_FULL = 0.35  # profilin burun ağırlığı bu değere ulaşınca o texelde profil baskın
+# Burun deliği boşluğu: fotoğrafta delik içi gölgede (koyu) görünür; modelin delik iç yüzü ise çoğu fotoğrafta
+# burun ucunun/kanadın tenine izdüşüyor ve ten rengiyle doluyordu: önden ve 45°'den "parlak beyaz delik" (6 kişide
+# de). Boşluk, şablon burnun dış bükey zarfına uzaklıkla bulunur (delik içi 5–10 mm, kanat oluğu 1–2 mm) ve
+# tenin koyu tonuna çekilir.
+NOSTRIL_DEPTH = (0.0025, 0.005)  # zarf derinliği (m): bu aralıkta 0 -> 1
+NOSTRIL_DARK = 0.03  # delik içi rengi = ten (doğrusal) x bu (neredeyse siyah)
+NOSTRIL_MAX = 0.97  # en derin noktada karışım oranı
+NOSTRIL_TOP = 0.012  # delik boşluğu uç seviyesinin bu kadar üstüne çıkar (önceki 2 mm, deliğin derin ortası açık kalıyordu)
+# Burun alt yüzü (aşağı bakan ten: kolumella altı, kanat altları) fotoğraflarda üstten ışıkla gölgede kalır;
+# bu gölge dokuya işlenince model kendi ışığıyla bir kez daha karartıp burun altında siyah bir şerit oluşuyordu.
+# Alt yüz parlaklığı burnun ışık alan teninin parlaklığına doğru kaldırılır (renk tonu korunur).
+UNDER_LIFT = 0.85  # 0: kapalı, 1: tam eşitle
+UNDER_GAIN_MAX = 2.5
 PROFILE_NOSE_DOM = 0.78   # profil baskınken ön/çapraz ağırlıklarının düşürülme oranı
 PROFILE_SIDE_EYE_MM = 30.0  # göz küresine bu uzaklığın içinde profil yan dokusu kullanılmaz (+10 mm geçiş)
 PROFILE_SIDE_NX = 0.55    # yüzey normalinin yana bakma eşiği: üstünde profil fotoğrafı yan yüz/kulak dokusuna katılır
@@ -150,9 +163,31 @@ def _build_adj(n, faces, node_mask=None):
     return adj, deg
 
 
+def _side_visible(vt, faces, T0):
+    """Burun çevresinde yandan (yaw ±60..90°, hafif üstten) görünen köşeler: 0..1."""
+    from .fit import Camera
+    from .raster import rasterize
+
+    vis = np.zeros(len(vt), np.float32)
+    for yaw in (-90, -75, -60, 60, 75, 90):
+        for pitch in (0, 10):
+            y, p = np.radians(yaw), np.radians(pitch)
+            d = np.array([np.sin(y) * np.cos(p), np.sin(p), np.cos(y) * np.cos(p)])
+            cpos = T0 + 0.5 * d
+            z = -d
+            x = np.cross([0.0, 1.0, 0.0], z)
+            x /= np.linalg.norm(x)
+            R = np.stack([x, -np.cross(z, x), z])
+            cam = Camera(R, -R @ cpos, 3000.0, 400.0, 400.0, 800, 800)
+            xy, zz = cam.project(vt)
+            fid, _, _ = rasterize(xy, zz, faces, 800, 800)
+            vis[np.unique(faces[fid[fid >= 0]])] = 1.0
+    return vis
+
+
 def _texel_regions(uv, F, B):
     """Her geçerli texel için bölge etiketleri, sürekli barycentric ağırlıklar ve 3B ten komşuluk grafı."""
-    if "r5" not in _region_cache:
+    if "r8" not in _region_cache:
         from scipy.spatial import cKDTree
 
         from .fit import get_flame
@@ -229,7 +264,41 @@ def _texel_regions(uv, F, B):
         hl_w = (hl_v[tv] * B).sum(1).astype(np.float32)
         reject_hair_w = (reject_hair_v[tv] * B).sum(1).astype(np.float32)
 
-        _region_cache["r5"] = dict(
+        # burun deliği boşluğu: burun çevresi kutusunun dış bükey zarfına göre derinlik
+        from scipy.spatial import ConvexHull
+
+        T0 = vt[V_NOSE_TIP]
+        box = ((np.abs(vt[:, 0] - T0[0]) < 0.025) & (vt[:, 1] > T0[1] - 0.022) & (vt[:, 1] < T0[1] + 0.010)
+               & (vt[:, 2] > T0[2] - 0.030))
+        bi = np.nonzero(box)[0]
+        eq = ConvexHull(vt[bi]).equations
+        hull_d = np.zeros(n, np.float32)
+        hull_d[bi] = -(vt[bi] @ eq[:, :3].T + eq[:, 3]).max(1)
+        # kolumella/subnasale orta şeridi önden tendir (delik değil): orta çizgiden 2–4 mm ve subnasale üstü
+        nostril_v = (_smoothstep(*NOSTRIL_DEPTH, hull_d) * nose_v * (vt[:, 1] < T0[1] + NOSTRIL_TOP)
+                     * _smoothstep(0.002, 0.004, np.abs(vt[:, 0] - T0[0]))
+                     * _smoothstep(vt[V_SUBNASALE, 1] - 0.0005, vt[V_SUBNASALE, 1] + 0.002, vt[:, 1])).astype(np.float32)
+        # Yandan (profil / 60-90°) görünen delik duvarı karartılmaz: modelde kanat kenarı fotoğraftakinden biraz
+        # yüksek kaldığında delik yandan görünüyor, siyah boyanınca burun ucunun altında siyah yarık oluşuyordu.
+        # Siyah yalnız alttan görünen derin boşlukta kalır; yandan görünen duvar ten rengine çekilir (aşağıda).
+        side_vis = _side_visible(vt, flame.faces, T0)
+        side_cav = (nostril_v * side_vis).astype(np.float32)
+        nostril_v = (nostril_v * (1.0 - side_vis)).astype(np.float32)
+        for _ in range(2):
+            nostril_v = 0.5 * nostril_v + 0.5 * (full_adj @ nostril_v) / np.maximum(full_deg, 1.0)
+        # burun alt yüzü: aşağı bakan normal, burun + 2 halka (kolumella tabanı), delik içi hariç
+        from .flame import vertex_normals
+
+        nrm = vertex_normals(vt, flame.faces)
+        under_v = (_smoothstep(0.2, 0.55, -nrm[:, 1]) * nose_ring * (vt[:, 1] < T0[1] + 0.004)
+                   * (1.0 - np.clip(nostril_v * 1.5, 0.0, 1.0))).astype(np.float32)
+        under_v = np.maximum(under_v, side_cav)
+        for _ in range(2):
+            under_v = 0.5 * under_v + 0.5 * (full_adj @ under_v) / np.maximum(full_deg, 1.0)
+        # ışık alan burun teni (referans parlaklık): burun, öne/yukarı bakan, alt yüz değil
+        lit_v = (nose_v & (nrm[:, 1] > -0.1) & (nrm[:, 2] > 0.3)).astype(np.float32)
+
+        _region_cache["r8"] = dict(
             region=lab[tv[:, 0]],
             face_tx=face[tv].all(1),
             pure_skin_tx=pure_skin[tv].all(1),
@@ -239,13 +308,16 @@ def _texel_regions(uv, F, B):
             hair_prob=hair_prob,
             ear_tx=np.isin(tv, ear_v).all(1),
             nose_w=(nose_w_v[tv] * B).sum(1).astype(np.float32),
+            nostril_w=(nostril_v[tv] * B).sum(1).astype(np.float32),
+            under_w=(under_v[tv] * B).sum(1).astype(np.float32),
+            lit_w=(lit_v[tv] * B).sum(1).astype(np.float32),
             tv=tv,
             n_verts=n,
             skin_node=skin_node,
             skin_adj=skin_adj,
             skin_deg=skin_deg,
         )
-    return _region_cache["r5"]
+    return _region_cache["r8"]
 
 
 def _feather(vis, valid, face_vf_blur, rest_vf_blur):
@@ -764,6 +836,23 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     a = np.where(eye, 1.0, a)[..., None]
     out = a * out + (1.0 - a) * fill_full
 
+    uw, lw = reg["under_w"], reg["lit_w"]
+    if UNDER_LIFT > 0 and uw.max() > 0 and (lw > 0.9).sum() > 50:
+        lum = out[valid] @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        ref = float(np.median(lum[lw > 0.9]))
+        gain = np.clip(ref / np.maximum(lum, 1e-4), 1.0, UNDER_GAIN_MAX)
+        g = np.ones(valid.shape, np.float32)
+        g[valid] = 1.0 + (gain - 1.0) * np.clip(uw, 0.0, 1.0) * UNDER_LIFT
+        out = out * g[..., None]
+
+    nw = reg["nostril_w"]
+    if nw.max() > 0:
+        dark = (skin_global * NOSTRIL_DARK).astype(np.float32)
+        k = np.zeros(valid.shape, np.float32)
+        k[valid] = np.clip(nw, 0.0, 1.0) * NOSTRIL_MAX
+        k = k[..., None]
+        out = out * (1.0 - k) + np.minimum(out, dark) * k
+
     # Tam 2048 px çözünürlükte ada kenarı taşırma + uzak boşluk için 512 yedeği
     out = _dilate_gutter(out, valid)
 
@@ -771,13 +860,20 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     return _lin_to_srgb(out), coverage
 
 
-def export_glb(verts, uv, tex_rgb) -> bytes:
+def export_glb(verts, uv, tex_rgb, cut_y=None) -> bytes:
+    """cut_y (m) verilirse bu yüksekliğin altındaki boyun üçgenleri atılır; kalan kenar düz bir çizgiye
+    oturtulur. Köşe sırası korunur (vmap / araç ağırlıkları değişmez), atılan köşeler yalnız kullanılmaz."""
     import trimesh
     from PIL import Image
 
-    A = verts[uv["vmap"]]
+    A = verts[uv["vmap"]].copy()
+    faces = uv["faces"]
+    if cut_y is not None:
+        faces = faces[A[faces].mean(1)[:, 1] >= cut_y]
+        used = np.unique(faces)
+        A[used, 1] = np.maximum(A[used, 1], cut_y)
     mat = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.fromarray(tex_rgb),
                                               metallicFactor=0.0, roughnessFactor=0.75)
     vis = trimesh.visual.TextureVisuals(uv=uv["uvs"], material=mat)
-    mesh = trimesh.Trimesh(vertices=A, faces=uv["faces"], visual=vis, process=False)
+    mesh = trimesh.Trimesh(vertices=A, faces=faces, visual=vis, process=False)
     return mesh.export(file_type="glb")

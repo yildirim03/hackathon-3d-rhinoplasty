@@ -13,6 +13,8 @@ from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import load_masks
 
 V_GLABELLA = 3704
+KEMER_T = 0.42  # kemer aracının merkezi (kök 0, uç 1)
+KEMER_HALF = 0.32  # yarı genişlik
 V_COLUMELLA = 3573
 
 
@@ -110,13 +112,13 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
         tools.append(dict(id=tid, name=name, unit=unit, min=lo, max=hi, view=view, kind=kind, level=level,
                           idx=sel.tolist(), w=np.round(w[sel], 4).tolist(), **kw))
 
-    # 1) Burun sırtı kemeri (kişinin algılanan kemer profiline ve yüksekliğine uyarlı)
-    w_def = window(t, 0.45, 0.40)
-    alpha = smoothstep(0.8, 2.2, h_max)
-    prof_t = alpha * (h_pos / max(h_max, 1e-6)) + (1.0 - alpha) * w_def
+    # 1) Burun sırtı kemeri: sabit anatomik konum (kök-uç ekseninin %42'si, kemik-kıkırdak birleşimi civarı).
+    # Önceden kişinin algılanan sırt profilinden seçiliyordu; uç üstü dolgun burunlarda tepe %67'ye kayıp
+    # kaydırıcı burun ucunu sivriltiyordu. Ucun %80'inden sonrası hareket etmez.
+    prof_t = window(t, KEMER_T, KEMER_HALF)
     dorsal = smoothstep(-5.0, 0.0, h)
     sx = np.clip(0.25 * W_alar, 8.0, 11.5)
-    w = norm1(b * prof_t * dorsal * smoothstep(0.02, 0.14, t) * smoothstep(0.96, 0.72, t) * gauss(x_loc, sx))
+    w = norm1(b * prof_t * dorsal * smoothstep(0.02, 0.14, t) * smoothstep(0.82, 0.62, t) * gauss(x_loc, sx))
     lo_kemer = -int(np.clip(np.ceil(h_crest + 1.2), 4, 8))
     add("kemer", "Burun sırtı kemeri", "mm", lo_kemer, 2, "profil", "translate", w, dir=nd.tolist())
 

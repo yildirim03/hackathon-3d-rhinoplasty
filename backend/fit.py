@@ -302,7 +302,7 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
                 " / ".join(f"{value:.2f}" for value in adjustment))
             if stages is not None:
                 stages["contour"] = verts.copy()
-            proposal = verts if not NOSE_REFINE else refine_nose(verts, flame, cams[:nv], views, MP_NOSE, sil_targets[:nv],
+            proposal = verts if not NOSE_REFINE or (NOSE_PROFILE_ONLY and accepted) else refine_nose(verts, flame, cams[:nv], views, MP_NOSE, sil_targets[:nv],
                                    MP_NOSE_OBLIQUE_DROP if OBLIQUE_NOSE_SCALE < 1 else (), OBLIQUE_YAW)
             # Preserve previously accepted profile contours.
             for cam, target in zip(cams[nv:], sil_targets[nv:]):
@@ -353,6 +353,11 @@ NOSE_BASIS_REG = 1e-4  # katsayı önseli: NOSE_BASIS_REG * (c / NOSE_BASIS_SIGM
 NOSE_BASIS_SIGMA = 6.0  # mm
 NOSE_BASIS_SIGMA_W = 1.5  # genişlik alanları (ön görünümde kenar yok, zayıf gözlenir)
 NOSE_BASIS_LR = 0.1  # mm / adım
+# Profil (90°) kabul edildiyse burun şekli 45° görünümlerden sürülmez: 45°'de burnun dış hattı yanağın önünde
+# kalır, MediaPipe burnu şablona çeker, Pixel3DMM UV'si kemeri ve ucu düzleştirir; profil ise kemeri/ucu
+# doğrudan görür. 45°'lerin burun silüeti, UV, normal ve yüz noktası katkısı ve refine_nose kapanır;
+# yüzün geri kalanı 45°'lerden oturtulmaya devam eder.
+NOSE_PROFILE_ONLY = False  # 7 kişi: profil burun -0,10 mm, 45° burun +1,09 mm (laz 0,57 -> 3,48); kapalı
 NOSE_LMK_OBLIQUE = 0.15  # silüet aşamasında çapraz görünümlerde burun profil noktalarının (MediaPipe) ağırlığı
 
 # Pixel3DMM (backend/p3dmm.py) yoğun ipuçları: piksel başına yüzey normali (FLAME çerçevesi) ve FLAME UV
@@ -711,6 +716,10 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                        device=dev)
     trees = [cKDTree(t) if t is not None and len(t) > 20 else None for t in sil_targets]
     has_profile = any(c.get("profile") for c in cam_info)
+    prof_nose = NOSE_PROFILE_ONLY and has_profile
+    nose_drop0 = torch.tensor([0.0 if int(i) in MP_NOSE_OBLIQUE_DROP else 1.0 for i in flame.mp_indices], device=dev)
+    if prof_nose:
+        log("burun şekli profilden: 45° görünümlerin burun katkısı kapalı")
     opt = torch.optim.Adam([
         {"params": [delta], "lr": SIL_DELTA_LR}, {"params": [coef], "lr": NOSE_BASIS_LR},
         {"params": [shape], "lr": 0.01},
@@ -723,7 +732,8 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
         if P3D_UV_W > 0 and p3d is not None and "uv_map" in p3d:
             f, b, px = _p3d_uv_corr(p3d, flame)
             if P3D_UV_OBLIQUE_NOSE:
-                keep = S["nose_f_strict"][f] if v.get("oblique") else np.zeros(len(f), bool)
+                keep = (S["nose_f_strict"][f] if v.get("oblique") and not prof_nose
+                        else np.zeros(len(f), bool))
                 f, b, px = f[keep], b[keep], px[keep]
             if len(f) >= 50:
                 uv_all[i] = (f, b, px)
@@ -795,6 +805,9 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                     ti = np.concatenate([ti, ti_d])
                     wi = np.concatenate([wi, np.full(len(fi_d), 2.0, dtype=np.float32)])
                     has_nose_overhang[i] = True
+            if prof_nose and v.get("oblique") and len(fi):
+                keep_nf = ~S["nose_f_strict"][fi]
+                fi, bi, ti, wi = fi[keep_nf], bi[keep_nf], ti[keep_nf], wi[keep_nf]
             if len(fi) < 10:
                 corr.append(None)
                 continue
@@ -817,6 +830,9 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
             n_corr[i] = None
             if P3D_NORMAL_W > 0 and "normals" in p3d:
                 nc = _p3d_normal_corr(vnp, flame, cam, p3d, S)
+                if nc is not None and prof_nose and v.get("oblique"):
+                    kn = ~S["nose_f_strict"][nc[0]]
+                    nc = (nc[0][kn], nc[1][kn], nc[2][kn], nc[3][kn], nc[4])
                 if nc is not None and len(nc[0]) >= 50:
                     f, b, nt, w, rot = nc
                     n_corr[i] = (torch.tensor(f, device=dev), torch.tensor(b, device=dev),
@@ -860,7 +876,7 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                     if view_mul is not None:
                         lw_i = lw_i * view_mul[i]
                     if cam_info[i].get("oblique"):
-                        lw_i = lw_i * obl
+                        lw_i = lw_i * (nose_drop0 if prof_nose else obl)
                     total = total + (lw_i * ((p - targets[i]) / scales[i]).pow(2).sum(1)).mean()
                 if corr[i] is not None:
                     f, b, tg, w = corr[i]
@@ -959,6 +975,31 @@ def _profile_pnp(flame, vnp, lmk, R_f, R_p, t_p, K, phi):
     return R_n, t_n, yaw, err
 
 
+PROFILE_P3D_MIN_INLIERS = 400
+
+
+def _profile_p3d_pnp(flame, vnp, corr, R_f, R_p, t_p, K, phi):
+    """Yüz noktası bulunamayan profilde (MediaPipe tam profilde yüz bulamıyor) pozu Pixel3DMM'in yoğun UV
+    eşleşmelerinden RANSAC PnP ile kestir. Yüz noktalı profillerde MediaPipe PnP ile 0–10° uyumlu (7 kişi);
+    90° varsayımı ahmet'te gerçek ~65°'lik fotoğrafı -97°'ye oturtup modeli kaydırıyordu."""
+    f, b, px = corr
+    X = (vnp[flame.faces[f]] * b[..., None]).sum(1).astype(np.float64)
+    ok, rv, tv, inl = cv2.solvePnPRansac(X, np.asarray(px, np.float64), K, None, cv2.Rodrigues(R_p)[0],
+                                         t_p.reshape(3, 1).copy(), True, 300, 4.0, 0.99)
+    if not ok or inl is None or len(inl) < PROFILE_P3D_MIN_INLIERS:
+        return None
+    R_n, t_n = cv2.Rodrigues(rv)[0], tv.ravel()
+    if t_n[2] <= 0:
+        return None
+    M = R_f.T @ R_n
+    yaw = float(np.degrees(np.arctan2(M[0, 2], M[0, 0])))
+    if np.sign(yaw) != np.sign(phi) or not PROFILE_PNP_YAW[0] <= abs(yaw) <= PROFILE_PNP_YAW[1]:
+        return None
+    pr_, _ = cv2.projectPoints(X[inl[:, 0]], rv, tv, K, None)
+    err = float(np.median(np.linalg.norm(pr_[:, 0] - px[inl[:, 0]], axis=1)))
+    return R_n, t_n, yaw, err
+
+
 def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
     """Profil kamerasını kur: yüz noktaları varsa PnP ile (_profile_pnp), yoksa ön kamerayı 90° döndürüp
     burun ucunu silüetin en uç noktasına taşıyarak; sonra kamerayı silüete hizala (ICP).
@@ -991,6 +1032,11 @@ def _init_profile_cam(flame, vnp, views, rvec, tvec, Ks, scales, pr, log):
     if pnp is not None:
         R_p, t_p, yaw_p, err = pnp
         log(f"{pr['name']}: yüz noktalarıyla açı {yaw_p:.0f}° (90° varsayımı yerine), PnP artığı {err:.1f} px")
+    elif PROFILE_PNP and pr.get("p3d_uv") is not None:
+        pnp = _profile_p3d_pnp(flame, vnp, pr["p3d_uv"], R_f, R_p, t_p, K, phi)
+        if pnp is not None:
+            R_p, t_p, yaw_p, err = pnp
+            log(f"{pr['name']}: yüz noktası yok, Pixel3DMM eşleşmeleriyle açı {yaw_p:.0f}°, medyan artık {err:.1f} px")
     cam = Camera(R_p, t_p, f, W / 2, H / 2, W, H)
     (tip_px, ctr_px), z = cam.project(np.stack([vnp[V_NOSE_TIP], center]))
     if pnp is None:

@@ -24,6 +24,24 @@ VIDEO_FAILED = "Video okunamadı; model fotoğraflarla üretildi."
 
 
 VIEW_PITCH_MAX = 15.0
+# profil fotoğraflarındaki burun dış hattına son ince oturtma: sırt kamburu / uç üstü çukuru (backend/profile_carve.py)
+PROFILE_CARVE = True
+# Model âdem elmasının biraz altından kesilir: çene ucunun (yüz maskesinin orta hattaki en alt noktası)
+# bu kadar altı. Âdem elması çenenin ~5-6 cm altında; FLAME boynu ~9,5 cm aşağı, köprücük kemiğine iniyordu.
+NECK_CUT_BELOW_CHIN = 0.055  # m; None: kesme
+
+
+def _neck_cut_y(verts):
+    if NECK_CUT_BELOW_CHIN is None:
+        return None
+    from .flame import load_masks
+
+    face = load_masks()["face"]
+    P = verts[face]
+    mid = np.abs(P[:, 0] - np.median(P[:, 0])) < 0.01
+    return float(P[mid, 1].min() - NECK_CUT_BELOW_CHIN)
+
+
 EAR_FIT = True  # kulağı profil fotoğraflarındaki kulak kenarına oturt (backend/ear_fit.py)
 
 
@@ -110,6 +128,29 @@ def _p3d_predict(images, views, segs, log):
             v["p3d"] = out
         except Exception as e:  # noqa: BLE001 - isteğe bağlı adım akışı durdurmamalı
             log(f"Pixel3DMM hatası ({v['name']}): {e}")
+
+
+def _profile_p3d_uv(img, seg, log, name):
+    """Yüz noktası bulunamayan (tam) profilde Pixel3DMM UV eşleşmeleri: kırpma kutusu yüz teni maskesinden.
+    Döndürür (FLAME üçgeni, barisentrik, piksel) ya da None."""
+    from . import p3dmm
+    from .fit import _p3d_uv_corr
+    from .landmarks import SEG_FACE
+
+    if "uv_map" not in p3dmm.wanted_kinds():
+        return None
+    try:
+        face = seg == SEG_FACE
+        ys, xs = np.nonzero(face)
+        if len(xs) < 500:
+            return None
+        out = p3dmm.predict(img, np.array([[xs.min(), ys.min()], [xs.max(), ys.max()]], np.float64), ("uv_map",))
+        out["mask"] = p3dmm.crop_mask(face, out["box"])
+        f, b, px = _p3d_uv_corr(out, get_flame())
+        return (f, b, px) if len(f) >= 300 else None
+    except Exception as e:  # noqa: BLE001 - isteğe bağlı adım akışı durdurmamalı
+        log(f"{name}: Pixel3DMM profil eşleşmesi hatası: {e}")
+        return None
 
 
 def _orient_video_profiles(files, views, from_video, log):
@@ -256,8 +297,10 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
             skip_profile(name)
             continue
         rear_tg = rear_skin_outline(sg, o[0]) if o is not None else None
+        p3d_uv = _profile_p3d_uv(img, sg, log, name) if pl is None and USE_P3D else None
         profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=tg,
-                             rear_targets=rear_tg, pair=name.replace("90", "45"), img=img, seg=sg, fg=o, lmk=pl))
+                             rear_targets=rear_tg, pair=name.replace("90", "45"), img=img, seg=sg, fg=o, lmk=pl,
+                             p3d_uv=p3d_uv))
     verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, depth_maps=depth_maps, log=log)
     # profiller geometriye katılır ama dokuya katılmaz: kulak/yan yüz geometrisi fotoğraftan oturtulmadığı
     # için profil dokusu kulakta çift görüntü yapıyor (sentetik testte görüldü)
@@ -294,6 +337,28 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
                 expected = view["lmk"][flame.mp_indices, :2]
                 view["reproj_px"] = float(np.linalg.norm(cam.project(landmarks)[0] - expected, axis=1).mean())
         log(f"Eğitilmiş burun düzeltmesi: {nose_refinement}")
+    profile_carve = None
+    if PROFILE_CARVE and prof_cams:
+        from .profile_carve import carve_profile_nose
+
+        prof_t = [(pr["name"], prof_cams[pr["name"]], pr["targets"]) for pr in profiles if pr["name"] in prof_cams]
+        guard = list(zip(names, cams, sil)) if sil is not None else []
+        front_check = None
+        if "front" in names:
+            from .fit import MP_NOSE
+
+            fi = names.index("front")
+            sel = np.isin(flame.mp_indices, list(MP_NOSE))
+            tgt = views[fi]["lmk"][flame.mp_indices[sel], :2]
+
+            def front_check(V, cam=cams[fi]):
+                """Ön fotoğraftaki burun noktalarına ortalama uzaklık (mm)."""
+                with torch.no_grad():
+                    L = flame.landmarks(torch.as_tensor(V, dtype=torch.float32, device=flame.device)).cpu().numpy()
+                px, z = cam.project(L[sel].astype(np.float64))
+                return float(np.mean(np.linalg.norm(px - tgt, axis=1) * z / cam.f * 1000))
+        verts, profile_carve = carve_profile_nose(verts, flame, prof_t, guard, profile_match, log=log,
+                                                  front_check=front_check)
     profile_fit = {}
     for pr in profiles:
         if pr["name"] not in accepted:
@@ -371,7 +436,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         L = flame.landmarks(torch.tensor(verts, device=flame.device)).cpu().numpy()
     mp3d = {int(i): L[k] for k, i in enumerate(flame.mp_indices)}
     tools, keypoints = build_tools(verts, mp3d)
-    glb = export_glb(verts, uv, tex)
+    glb = export_glb(verts, uv, tex, cut_y=_neck_cut_y(verts))
     (out / "model.glb").write_bytes(glb)
     timings["export"] = time.time() - t
     timings["total"] = time.time() - t0
@@ -396,6 +461,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     )
     if nose_refinement is not None:
         meta["nose_refinement"] = nose_refinement
+    if profile_carve is not None:
+        meta["profile_carve"] = profile_carve
     if ear_fit is not None:
         meta["ear_fit"] = ear_fit
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
