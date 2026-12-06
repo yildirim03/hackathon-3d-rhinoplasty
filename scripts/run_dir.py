@@ -15,7 +15,9 @@ def main():
     parser.add_argument("--nosam", action="store_true")
     parser.add_argument("--novideo", action="store_true")
     parser.add_argument("--debug", action="store_true")
-    parser.add_argument("--nose-checkpoint", type=Path, help="Enable the experimental nose model")
+    nose = parser.add_mutually_exclusive_group()
+    nose.add_argument("--nose-checkpoint", type=Path, help="Use an alternative learned nose checkpoint")
+    nose.add_argument("--no-learned-nose", action="store_true", help="Skip learned nose correction for comparison")
     args = parser.parse_args()
     files = {p.stem: p.read_bytes() for p in args.folder.glob("*.jpg")
              if p.stem in pipeline.REQUIRED + pipeline.OPTIONAL}
@@ -23,7 +25,8 @@ def main():
     if video is not None:
         files[pipeline.VIDEO] = video.read_bytes()
     meta = pipeline.run(files, run_id=args.run_id, use_silhouette=not args.nosil,
-                        use_sam=not args.nosam, debug=args.debug, nose_checkpoint=args.nose_checkpoint)
+                        use_sam=not args.nosam, debug=args.debug, nose_checkpoint=args.nose_checkpoint,
+                        use_learned_nose=not args.no_learned_nose)
     print("id:", meta["id"])
     print("görünümler:", meta["views"])
     print("uyarılar:", meta["warnings"])

@@ -44,12 +44,14 @@ def main():
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--no-sam", action="store_true")
+    parser.add_argument("--mode", choices=("both", "3", "5"), default="both")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     pipeline.RUNS = args.out
     flame, masks = pipeline.get_flame(), load_masks()
     nose = masks["nose"]
     results = []
+    counts = (3, 5) if args.mode == "both" else (int(args.mode),)
     fit_base = pipeline.fit
     cases = ((12001, "uzun-kemerli", [1, 2.8, 1.2, 3.5, -.8, 0, .6]),
              (12002, "kisa-duz", [-1, -2.6, -.7, -3.6, 1.4, 0, 0]),
@@ -63,7 +65,7 @@ def main():
         target = base + .001 * np.einsum("k,kvd->vd", coeff, fields)
         anchor = masks["face"][~np.any(fields[:, masks["face"]], axis=(0, 2))]
         files = photos(target, flame.faces, face_colors(base, masks))
-        for count in (3, 5):
+        for count in counts:
             vertices = []
 
             def capture(*params, **options):

@@ -143,10 +143,13 @@ def main():
     parser.add_argument("--identities", type=int, default=112)
     parser.add_argument("--variants", type=int, default=5)
     parser.add_argument("--epochs", type=int, default=28)
+    parser.add_argument("--lr", type=float, default=.001, help="AdamW learning rate")
     parser.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
     args = parser.parse_args()
     if args.epochs < 1 or args.variants < 1 or not 1 <= args.identities < 2000:
         parser.error("epochs and variants must be positive; identities must be between 1 and 1999")
+    if not np.isfinite(args.lr) or args.lr <= 0:
+        parser.error("--lr must be a positive finite value")
     torch.manual_seed(31)
     torch.set_num_threads(3)
     flame, masks = get_flame(), load_masks()
@@ -164,9 +167,16 @@ def main():
         if state["version"] != WEIGHT_VERSION:
             raise ValueError("Unsupported checkpoint version")
         model.load_state_dict(state["state_dict"])
-    opt = torch.optim.AdamW(model.parameters(), lr=.001)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
     loss_fn = torch.nn.SmoothL1Loss(beta=.6)
+    def state_dict():
+        return {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
+
     best, validation_error = None, float("inf")
+    if args.resume:
+        _, validation_error = evaluate(model, val, args.device)
+        best = state_dict()
+        print(f"Başlangıç doğrulama: {validation_error:.3f} mm", flush=True)
     for epoch in range(args.epochs):
         model.train()
         for crops, poses, coeff, _, _ in train:
@@ -181,7 +191,7 @@ def main():
         print(f"epoch {epoch + 1:02d}: doğrulama {score:.3f} mm", flush=True)
         if score < validation_error:
             validation_error = score
-            best = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best = state_dict()
     model.load_state_dict(best)
     report = {"source": "registered pairs" if args.manifest else "procedural FLAME renders",
               "counts": {name: len(rows) for name, rows in splits.items()},
