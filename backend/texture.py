@@ -616,7 +616,13 @@ HAIR_DETAIL_MM = 3.0   # bu ölçeğin altındaki saç ayrıntısı taşınır
 HAIR_DETAIL_CLIP = 0.45  # parlak yansıma / kel nokta parlamasını sınırla
 HAIR_NONPROF_W = 0.04  # profil varken ön/çapraz saç gözleminin saç rengi ağırlığı
 HAIR_PRIOR_MU = 0.08
-SOFT_EDGE_ITERS = 3    # sağ şerit görülen/dolgu geçişinin mesh üzerinde yumuşatma adımı
+# görülen/dolgu geçişinin mesh üzerinde yumuşatma adımı ve kırpma katı. 3 / 1.6 çene altında keskin, tırtıklı
+# bir sınır bırakıyordu (kisi10 alt görünüm); 15 / 1.0 geçişi ~1 cm'ye yayar, 45° ve profilde fark yok
+SOFT_EDGE_ITERS = 15
+SOFT_EDGE_GAIN = 1.0
+# çene altına ön fotoğraftaki çene karosunun üç düzlemli kopyası. Kapalı: 30 mm karonun tekrarı alt görünümde
+# köşeli koyu bir yama olarak görünüyordu (kisi10); kapalıyken çene altı düz ten dolgusu
+CHIN_DETAIL = False
 CHIN_EX_MM = 30.0      # ön fotoğraftan alınan çene/sakal ayrıntı karesi (mm)
 CHIN_REACH_MM = 45.0   # çene altı dolgusunda bu yarıçapta çene ayrıntısı   # görülmeyen yerde şablon saç sınırına çekim (~9 kenar ölçeği)
 FILL_OBS_LAM = 40.0    # gözlenen köşe renklerine bağlılık (harmonik dolgu)
@@ -792,7 +798,7 @@ def _observed_fill(C, Wsum, ws, hair_raw_list, B, P, N, reg, skin_global, wt_val
         mult = np.exp(HAIR_DETAIL_AMP * _triplanar(tile, tile_mm, P, N))
         fill = fill * (1.0 + h_t * (mult - 1.0))[:, None]
     # çene altı: ön fotoğraftaki çene/sakal ayrıntısı (düz gri leke yerine)
-    ctile, ctile_mm, chin = _chin_tile(cams, images, P, N, reg)
+    ctile, ctile_mm, chin = _chin_tile(cams, images, P, N, reg) if CHIN_DETAIL else (None, None, None)
     log(f"çene altı ayrıntısı: {'ön fotoğraftan' if ctile is not None else 'yok'}")
     if ctile is not None:
         g = np.exp(-0.5 * (np.linalg.norm(P - chin, axis=1) * 1000.0 / CHIN_REACH_MM) ** 2) * (1.0 - h_t)
@@ -1021,7 +1027,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     for _ in range(SOFT_EDGE_ITERS):
         cv_ = 0.5 * cv_ + 0.5 * (adj @ cv_) / deg
     a_soft = np.ones(valid.shape, np.float32)
-    a_soft[valid] = np.clip((cv_[tv] * B).sum(1) * 1.6, 0.0, 1.0)
+    a_soft[valid] = np.clip((cv_[tv] * B).sum(1) * SOFT_EDGE_GAIN, 0.0, 1.0)
     a = a * a_soft  # yüz haritası kenarı (çene altı dikişi) dahil; gözlenen yüzde a_soft ~1
     eye = np.zeros(valid.shape, bool)
     eye[valid] = eye_tx
