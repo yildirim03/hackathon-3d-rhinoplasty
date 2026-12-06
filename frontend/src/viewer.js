@@ -392,13 +392,47 @@ export class Viewer {
     this.onRender?.();
   }
 
-  capturePair(viewId, w = 380, h = 440) {
-    const v = VIEWS.find((x) => x.id === viewId) || VIEWS[0];
+  /** Arka ucun o fotoğraf için çözdüğü kamerayla (aynı mesafe, açı, odak, perspektif) Three kamerası. */
+  _photoCamera(pc, w, h) {
+    const R = pc.R, t = pc.t;
     const cam = new THREE.PerspectiveCamera(24, w / h, 0.01, 10);
-    cam.position.copy(this._viewDir(v).multiplyScalar(D).add(this.target));
-    cam.up.copy(this.camera.up);
-    cam.lookAt(this.target);
+    // OpenCV kamerası (x sağ, y aşağı, z ileri) -> Three (y yukarı, -z ileri)
+    const m = new THREE.Matrix4().set(
+      R[0][0], -R[1][0], -R[2][0], 0,
+      R[0][1], -R[1][1], -R[2][1], 0,
+      R[0][2], -R[1][2], -R[2][2], 0,
+      0, 0, 0, 1);
+    cam.quaternion.setFromRotationMatrix(m);
+    cam.position.set(
+      -(R[0][0] * t[0] + R[1][0] * t[1] + R[2][0] * t[2]),
+      -(R[0][1] * t[0] + R[1][1] * t[1] + R[2][1] * t[2]),
+      -(R[0][2] * t[0] + R[1][2] * t[1] + R[2][2] * t[2]));
+    cam.up.set(-R[1][0], -R[1][1], -R[1][2]);
     cam.updateMatrixWorld();
+    const W = pc.W, H = pc.H, f = pc.f, n = 0.01, fa = 10;
+    cam.projectionMatrix.set(
+      2 * f / W, 0, 1 - 2 * pc.cx / W, 0,
+      0, 2 * f / H, 2 * pc.cy / H - 1, 0,
+      0, 0, -(fa + n) / (fa - n), -2 * fa * n / (fa - n),
+      0, 0, -1, 0);
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    return cam;
+  }
+
+  /** photoCam verilirse (meta.cameras[görünüm]) model fotoğrafın kendi kamerasıyla çizilir: bindirme birebir oturur. */
+  capturePair(viewId, w = 380, h = 440, photoCam = null) {
+    const v = VIEWS.find((x) => x.id === viewId) || VIEWS[0];
+    let cam;
+    if (photoCam?.R) {
+      w = Math.round(h * photoCam.W / photoCam.H);
+      cam = this._photoCamera(photoCam, w, h);
+    } else {
+      cam = new THREE.PerspectiveCamera(24, w / h, 0.01, 10);
+      cam.position.copy(this._viewDir(v).multiplyScalar(D).add(this.target));
+      cam.up.copy(this.camera.up);
+      cam.lookAt(this.target);
+      cam.updateMatrixWorld();
+    }
 
     const r = this.renderer;
     const prevPR = r.getPixelRatio();

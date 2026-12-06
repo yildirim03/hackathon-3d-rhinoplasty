@@ -176,6 +176,17 @@ async function bulkAdd(list) {
     const d = typeof r.yaw === "number" ? Math.abs(r.yaw - target[r.pose]) : 0;
     if (!best[r.pose] || d < best[r.pose].d) best[r.pose] = { ...r, d };
   }
+  // MediaPipe tam profili çoğu zaman 45-55° ölçer: aynı yanda çapraz yuvasına iki fotoğraf düştüyse ve o yanın
+  // profil yuvası boşsa, daha çok dönük olan (en az 40°) profil yuvasına geçer (arka uç hizalayıp doğrular).
+  for (const r of results) {
+    if (!r.pose || !r.pose.endsWith("45") || typeof r.yaw !== "number" || best[r.pose]?.file === r.file) continue;
+    const kept = best[r.pose], prof = r.pose.replace("45", "90");
+    if (best[prof] || typeof kept?.yaw !== "number") continue;
+    const [more, less] = Math.abs(r.yaw) > Math.abs(kept.yaw) ? [r, kept] : [kept, r];
+    if (Math.abs(more.yaw) < 40) continue;
+    best[prof] = { ...more, pose: prof, d: 0 };
+    best[r.pose] = { ...less, d: 0 };
+  }
   const slotEl = {};
   document.querySelectorAll(".slot").forEach((el) => (slotEl[el._id] = el));
   for (const s of SLOTS) if (best[s.id]) setFile(s, slotEl[s.id], best[s.id].file);

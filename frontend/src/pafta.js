@@ -167,7 +167,9 @@ export function openPhotoCompareModal({ viewer, previews }) {
     modalEl.querySelector("#pc-photo").innerHTML = photoUrl
       ? `<img src="${photoUrl}" alt="Gerçek fotoğraf">`
       : `<div class="pc-empty">Bu açı için fotoğraf yüklenmedi</div>`;
-    const pair = viewer.capturePair(angle, 420, 480);
+    // fotoğraf modele hizalandıysa o fotoğrafın kamerasıyla çiz (bindirme birebir oturur)
+    const pc = photoUrl ? viewer.meta?.cameras?.[angle] : null;
+    const pair = viewer.capturePair(angle, 420, 480, pc);
     const ov = photoUrl ? `<img src="${photoUrl}" class="pc-ov" style="opacity:${op / 100}" alt="">` : "";
     modalEl.querySelector("#pc-before").innerHTML = `<img src="${pair.beforeUrl}" alt="Öncesi">${ov}`;
     modalEl.querySelector("#pc-after").innerHTML = `<img src="${pair.afterUrl}" alt="Sonrası">${ov}`;

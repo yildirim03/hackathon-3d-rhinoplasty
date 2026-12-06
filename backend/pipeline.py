@@ -16,7 +16,7 @@ from .uvmap import load_uv_atlas
 
 REQUIRED = ["front", "right45", "left45"]
 OPTIONAL = ["right90", "left90"]
-PROFILE_MIN_YAW = 55  # MediaPipe bu açıdan az dönük ölçerse fotoğraf profil sayılmaz
+PROFILE_MIN_YAW = 45  # MediaPipe tam profili çoğu zaman 45-55° ölçer; altı profil sayılmaz (profil hizalaması ayrıca doğrular)
 PROFILE_SKIPPED = "Profil fotoğrafı modele hizalanamadı, bu fotoğraf kullanılmadı (model diğer fotoğraflarla üretildi)."
 VIDEO = "video"
 LABELS = {"front": "Ön", "right45": "Sağ çapraz", "left45": "Sol çapraz",
