@@ -24,6 +24,7 @@ VIDEO_FAILED = "Video okunamadı; model fotoğraflarla üretildi."
 
 
 VIEW_PITCH_MAX = 15.0
+EAR_FIT = True  # kulağı profil fotoğraflarındaki kulak kenarına oturt (backend/ear_fit.py)
 
 
 def _photo_pitch(cams) -> float:
@@ -301,6 +302,18 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         if m is not None:
             profile_fit[pr["name"]] = dict(nose_px=round(m[0], 2), nose_mm=round(m[1], 2))
             log(f"{pr['name']}: profil uyumu, burun silüeti medyan {m[0]:.1f} px ({m[1]:.2f} mm)")
+    ear_fit = None
+    if EAR_FIT and prof_cams:
+        from .ear_fit import fit_ears
+        from .flame import load_masks
+        from .config import V_NOSE_TIP
+
+        try:
+            verts, ear_fit = fit_ears(verts, flame.faces, load_masks(), prof_cams,
+                                      {pr["name"]: pr["seg"] for pr in profiles}, V_NOSE_TIP, log=log,
+                                      check_cams=dict(zip(names, cams)), check_segs=dict(zip(names, segs)))
+        except Exception as e:  # kulak oturtması isteğe bağlı: hata modeli bozmasın
+            log(f"kulak oturtması atlandı: {e}")
     timings["fit"] = time.time() - t
     if debug:
         pn = [p["name"] for p in profiles if p["name"] in prof_cams]
@@ -376,6 +389,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     )
     if nose_refinement is not None:
         meta["nose_refinement"] = nose_refinement
+    if ear_fit is not None:
+        meta["ear_fit"] = ear_fit
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     progress("Hazır", 1.0)
     log(f"[{run_id}] süreler: {meta['timings']}")
