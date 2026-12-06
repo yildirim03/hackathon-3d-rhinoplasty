@@ -62,7 +62,7 @@ def main():
         for name, model in models.items():
             candidate = predict_nose(model, base, flame.faces, masks, images, cams)
             selected, meta = select_nose_correction(base, candidate, flame, masks, views, cams, outlines,
-                                                    profile_errors)
+                                                    profile_errors, allow_coronal_prior=getattr(model, "version", 1) >= 2)
             result[name] = {"raw": errors(candidate, target, masks["nose"]),
                             "validated": errors(selected, target, masks["nose"]), **meta}
         results.append(result)

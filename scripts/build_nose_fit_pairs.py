@@ -12,10 +12,11 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend import pipeline
 from backend.flame import load_masks
-from backend.learned_nose import nose_fields
+from backend.learned_nose import nose_fields, nose_fields_v3
 from scripts.eval_trained_nose import photos
 from scripts.nose_bench import rigid_align
 from scripts.synth_test import face_colors
+from scripts.train_nose_residual import _flatten_ridge
 
 
 class FitCaptured(Exception):
@@ -23,7 +24,7 @@ class FitCaptured(Exception):
 
 
 def prepare(job):
-    folder, seed, split, count = job
+    folder, seed, split, count, basis = job
     identity = f"{seed}-{count}"
     try:
         torch.set_num_threads(2)
@@ -32,12 +33,25 @@ def prepare(job):
         shape = torch.from_numpy(rng.normal(0, .85, 60).astype(np.float32)).to(flame.device)
         with torch.no_grad():
             original = flame(shape).cpu().numpy()
-        fields = nose_fields(original, masks)
-        coeff = rng.uniform(-1, 1, len(fields)) * [3, 4.5, 2.8, 5, 5, 2.5, 2.5]
-        # Every fourth example is an unmodified face. That also teaches small corrections.
-        if seed % 4 == 0:
-            coeff[:] = 0
-        target = original + (.001 * np.einsum("k,kvd->vd", coeff, fields)).astype(original.dtype)
+        if basis == "v3":
+            fields = nose_fields_v3(original, masks)
+            base_shape = _flatten_ridge(original, masks, strength=1.0) if seed % 4 == 1 else original
+            scales = [3.0, 3.2, 3.0, 2.8, 3.8, 4.2, 3.8, 1.5, 2.2, 2.8, 2.8, 2.2, 2.2, 2.0, 2.0]
+            coeff = rng.uniform(-1, 1, len(fields)) * scales
+            if seed % 4 == 1:
+                coeff[:4] *= 0.15
+            elif seed % 4 == 0:
+                coeff[:] = 0
+            d = np.einsum("k,kvd->vd", coeff, fields)
+            d *= min(1.0, 5.5 / max(float(np.linalg.norm(d, axis=1).max()), 1e-6))
+            target = base_shape + (.001 * d).astype(original.dtype)
+        else:
+            fields = nose_fields(original, masks)
+            coeff = rng.uniform(-1, 1, len(fields)) * [3, 4.5, 2.8, 5, 5, 2.5, 2.5]
+            # Every fourth example is an unmodified face. That also teaches small corrections.
+            if seed % 4 == 0:
+                coeff[:] = 0
+            target = original + (.001 * np.einsum("k,kvd->vd", coeff, fields)).astype(original.dtype)
         photo_files = photos(target, flame.faces, face_colors(original, masks))
         if count == 3:
             photo_files = {name: photo_files[name] for name in pipeline.REQUIRED}
@@ -80,16 +94,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--basis", choices=("v2", "v3"), default="v2")
+    parser.add_argument("--train-count", type=int, default=28)
+    parser.add_argument("--val-count", type=int, default=8)
+    parser.add_argument("--test-count", type=int, default=8)
     parser.add_argument("--test-only-start", type=int, help="Build eight additional test identities from this seed")
     args = parser.parse_args()
     root = args.out.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    splits = (("train", 16000, 28), ("val", 17000, 8), ("test", 18000, 8))
+    splits = (("train", 16000, args.train_count), ("val", 17000, args.val_count), ("test", 18000, args.test_count))
     if args.test_only_start is not None:
         splits = (("test", args.test_only_start, 8),)
     jobs = []
     for split, start, count in splits:
-        jobs.extend((root, seed, split, (3, 5)[seed % 2]) for seed in range(start, start + count))
+        jobs.extend((root, seed, split, (3, 5)[seed % 2], args.basis) for seed in range(start, start + count))
     manifest = []
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         for record, error in pool.map(prepare, jobs):

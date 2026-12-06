@@ -285,7 +285,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
 
         candidate = predict_nose(nose_model, verts, flame.faces, masks, angle_images, angle_cams)
         verts, nose_refinement = select_nose_correction(
-            verts, candidate, flame, masks, views, angle_cams, outlines, accepted_profile_errors)
+            verts, candidate, flame, masks, views, angle_cams, outlines, accepted_profile_errors,
+            allow_coronal_prior=getattr(nose_model, "version", 1) >= 2)
         if nose_refinement["applied"]:
             with torch.no_grad():
                 landmarks = flame.landmarks(torch.as_tensor(verts, device=flame.device)).cpu().numpy()
