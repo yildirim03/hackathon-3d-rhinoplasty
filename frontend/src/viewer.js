@@ -158,6 +158,7 @@ export class Viewer {
       }
       return { ...t, gidx: Int32Array.from(idx), gw: Float32Array.from(w) };
     });
+    this._setHeadTilt(meta.cameras?.front);
     const k = meta.keypoints;
     this.midX = k.tip[0];
     // kafa merkezine yakın hedef: tüm görünümlerde kafa kadraja sığar, burun ortaya yakın kalır
@@ -269,10 +270,31 @@ export class Viewer {
     this.onDiffStats?.({ maxAbsMm: Number(maxAbsMm.toFixed(2)) });
   }
 
+  /** FLAME şablonu başı kendi "düz" duruşunda tutar; kişi ise fotoğraflarda başını birkaç derece önde/arkada
+   * tutmuş olabilir. Hazır görünümleri ön fotoğraftaki baş eğimine göre döndürürüz: profil, kişinin fotoğraftaki
+   * duruşuyla aynı görünür (yoksa sarkık burun ucu kalkık görünür). Model ve araçlar FLAME çerçevesinde kalır. */
+  _setHeadTilt(front) {
+    let a = 0;
+    if (front?.R) {
+      const toCam = -front.R[2][1]; // kameranın yön vektörünün y bileşeni (+: kamera yukarıdan bakıyor)
+      a = Math.max(-deg(15), Math.min(deg(15), Math.asin(Math.max(-1, Math.min(1, toCam)))));
+    }
+    this.headTilt = a;
+    this.viewQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -a);
+    this.camera.up.set(0, 1, 0).applyQuaternion(this.viewQ);
+    this.controls._quat?.setFromUnitVectors(this.camera.up, new THREE.Vector3(0, 1, 0));
+    if (this.controls._quatInverse) this.controls._quatInverse.copy(this.controls._quat).invert();
+  }
+
+  _viewDir(v) {
+    const d = new THREE.Vector3(...v.dir).normalize();
+    return this.viewQ ? d.applyQuaternion(this.viewQ) : d;
+  }
+
   setView(id, animate = true) {
     const v = VIEWS.find((x) => x.id === id) || VIEWS[0];
     this.viewId = v.id;
-    const to = new THREE.Vector3(...v.dir).normalize().multiplyScalar(D).add(this.target);
+    const to = this._viewDir(v).multiplyScalar(D).add(this.target);
     if (!animate) {
       this.camera.position.copy(to);
       this.controls.target.copy(this.target);
@@ -373,7 +395,8 @@ export class Viewer {
   capturePair(viewId, w = 380, h = 440) {
     const v = VIEWS.find((x) => x.id === viewId) || VIEWS[0];
     const cam = new THREE.PerspectiveCamera(24, w / h, 0.01, 10);
-    cam.position.copy(new THREE.Vector3(...v.dir).normalize().multiplyScalar(D).add(this.target));
+    cam.position.copy(this._viewDir(v).multiplyScalar(D).add(this.target));
+    cam.up.copy(this.camera.up);
     cam.lookAt(this.target);
     cam.updateMatrixWorld();
 
