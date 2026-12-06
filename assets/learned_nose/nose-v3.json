@@ -1,0 +1,181 @@
+{
+  "version": 3,
+  "weight_format_version": 2,
+  "checkpoint_sha256": "903257715ffd513c8fd7d585522a9caabdf4840ddfa625914d1872a9e5ed6934",
+  "base_v2_sha256": "e02dc8d18838888febaad172aa02a65b101ee108640e1cfa174f427839be6bcc",
+  "model": {
+    "arch": "NoseRegressorV3",
+    "parameters": 304591,
+    "crop_shape": [9, 96, 96],
+    "local_fields": 15,
+    "max_displacement_mm": 6.0,
+    "selected": "colab_t4_synth_640x6_plus_stage1_fit_pairs_mix"
+  },
+  "training": {
+    "device": "Google Colab Pro NVIDIA Tesla T4",
+    "pretrain": {
+      "artifact": "burun-v3-synth.pt",
+      "synthetic_identities": 640,
+      "variants": 6,
+      "epochs": 48,
+      "counts": {
+        "train": 3840,
+        "val": 144,
+        "test": 192
+      },
+      "validation_mm": 0.79,
+      "three_views": {
+        "baseline_mm": 1.884,
+        "model_mm": 0.799
+      },
+      "with_profiles_when_available": {
+        "baseline_mm": 1.884,
+        "model_mm": 0.791
+      }
+    },
+    "mixed_adaptation": {
+      "included_in_final_checkpoint": true,
+      "artifact": "burun-v3-mix.pt",
+      "epochs": 14,
+      "counts": {
+        "train": 872,
+        "val": 96,
+        "test": 128
+      },
+      "validation_mm": 0.771,
+      "three_views": {
+        "baseline_mm": 1.893,
+        "model_mm": 0.791
+      },
+      "with_profiles_when_available": {
+        "baseline_mm": 1.893,
+        "model_mm": 0.781
+      }
+    }
+  },
+  "stage1_pair_validation": {
+    "subjects": 8,
+    "selection_split": "val",
+    "metrics": "[nose_surface_mm, tip_proj_err_mm]",
+    "base": [3.021, 1.69],
+    "nose_v2": {
+      "raw": [2.847, 1.433],
+      "validated": [2.925, 1.561],
+      "applied": "4/8"
+    },
+    "v3_synth": {
+      "raw": [2.771, 4.036],
+      "validated": [2.865, 1.901],
+      "applied": "8/8"
+    },
+    "v3_mix": {
+      "raw": [2.28, 1.784],
+      "validated": [2.735, 1.582],
+      "applied": "8/8"
+    }
+  },
+  "end_to_end_without_sam": {
+    "3_views": {
+      "subjects": 4,
+      "v2_reference": {
+        "applied": 4,
+        "burun_hatasi_mm": 2.754,
+        "uc_cikikligi_hatasi_mm": 2.819
+      },
+      "v3_mix": {
+        "applied": 4,
+        "burun_hatasi_mm": 2.425,
+        "uc_cikikligi_hatasi_mm": 2.717
+      }
+    },
+    "5_views": {
+      "subjects": 4,
+      "v2_reference": {
+        "applied": 1,
+        "burun_hatasi_mm": 3.008,
+        "uc_cikikligi_hatasi_mm": 1.342
+      },
+      "v3_mix": {
+        "applied": 4,
+        "burun_hatasi_mm": 2.45,
+        "uc_cikikligi_hatasi_mm": 1.343
+      }
+    }
+  },
+  "archetype_val_gate_v3_synth": {
+    "subjects": 12,
+    "note": "Completed on Colab T4 (24 GLB runs). The v3_mix full val_gate/holdout_gate job was manually stopped at 16/24 val_gate runs due to runtime duration.",
+    "3_views": {
+      "base": {
+        "applied": "0/12",
+        "nose_surface_mm": 2.35,
+        "tip_proj_err_mm": 1.328,
+        "length_err_mm": 1.208,
+        "ridge_curve_err_mm": 3.219,
+        "false_hump_mm": 1.482,
+        "alar_width_err_mm": 2.223,
+        "alar_asym_err_mm": 1.371,
+        "nostril_rim_err_mm": 2.074
+      },
+      "v2": {
+        "applied": "7/12",
+        "nose_surface_mm": 2.288,
+        "tip_proj_err_mm": 1.159,
+        "length_err_mm": 0.977,
+        "ridge_curve_err_mm": 3.034,
+        "false_hump_mm": 1.482,
+        "alar_width_err_mm": 2.231,
+        "alar_asym_err_mm": 1.326,
+        "nostril_rim_err_mm": 2.02
+      },
+      "v3_synth": {
+        "applied": "12/12",
+        "nose_surface_mm": 2.092,
+        "tip_proj_err_mm": 1.437,
+        "length_err_mm": 1.59,
+        "ridge_curve_err_mm": 2.512,
+        "false_hump_mm": 0.806,
+        "alar_width_err_mm": 1.875,
+        "alar_asym_err_mm": 1.319,
+        "nostril_rim_err_mm": 1.865
+      }
+    },
+    "5_views_all": {
+      "base": {
+        "applied": "0/12",
+        "nose_surface_mm": 2.523,
+        "tip_proj_err_mm": 1.599,
+        "length_err_mm": 1.838,
+        "ridge_curve_err_mm": 3.075,
+        "false_hump_mm": 0.0,
+        "alar_width_err_mm": 2.52,
+        "alar_asym_err_mm": 1.357,
+        "nostril_rim_err_mm": 2.36
+      },
+      "v2": {
+        "applied": "0/12",
+        "nose_surface_mm": 2.523,
+        "tip_proj_err_mm": 1.599,
+        "length_err_mm": 1.838,
+        "ridge_curve_err_mm": 3.075,
+        "false_hump_mm": 0.0,
+        "alar_width_err_mm": 2.52,
+        "alar_asym_err_mm": 1.357,
+        "nostril_rim_err_mm": 2.36
+      },
+      "v3_synth": {
+        "applied": "12/12",
+        "nose_surface_mm": 2.277,
+        "tip_proj_err_mm": 1.627,
+        "length_err_mm": 1.554,
+        "ridge_curve_err_mm": 2.871,
+        "false_hump_mm": 0.092,
+        "alar_width_err_mm": 2.252,
+        "alar_asym_err_mm": 0.819,
+        "nostril_rim_err_mm": 2.057
+      }
+    }
+  },
+  "limitations": "Trained and evaluated on FLAME 2023 Open (CC BY 4.0) procedural renders and Stage-1 production-fit pairs. No paired real human 3D scans were used; internal nasal cavity is not measured.",
+  "source": "FLAME 2023 Open (CC BY 4.0) with procedural nose variations. No human scans were used."
+}

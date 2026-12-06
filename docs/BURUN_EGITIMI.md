@@ -1,10 +1,10 @@
 # Üç aşamalı burun rekonstrüksiyonu
 
 1. **Kafa oturtması.** Mevcut fotoğraf akışı FLAME geometrisini ve her fotoğrafın kamerasını oluşturur.
-2. **Öğrenilmiş burun düzeltmesi.** 55.827 parametreli ağ, girdi fotoğraflarının burun kırpımlarından ve yansıtılmış yüzey normallerinden sırt, uç ve iki kanat için yedi katsayı çıkarır. Düzeltme burun çevresinde sönümlenir ve bir köşeyi 5 mm'den fazla taşımaz.
-3. **Fotoğrafla doğrulama.** Sabit kameralarda düzeltmenin %25, %50, %75 ve %100'ü denenir. Fotoğrafta gözlenen burun kenarına yaklaşan, diğer güvenilir görünümleri ve profil ucunu koruyan, üçgen çevirmeyen aday seçilir. Kullanılabilir kenar yoksa ya da hiçbir aday yeterince iyileştirmiyorsa FLAME çıktısı kullanılır.
+2. **Öğrenilmiş burun düzeltmesi.** Varsayılan `assets/learned_nose/nose-v3.pt` (`NoseRegressorV3`, 304.591 parametre), girdi fotoğraflarının `96×96` boyutlu 9 kanallı burun kırpımlarından (parlaklık, yatay/dikey gradyan, kamera uzayı yüzey normalleri, geçerlilik/burun görünürlüğü ve kanonik `(u, v)` koordinatları) sırtın dört bölgesi, eksen uzunluğu, uç konumları (`z/y/x`), kolumella, sağ/sol kanat ve oluklar ile görünür delik kenarı için toplam 15 yerel anatomik katsayı çıkarır. Düzeltme burun maskesi içinde sönümlenir ve köşe başına en fazla 6 mm ile sınırlıdır. Geriye dönük uyumluluk için `assets/learned_nose/nose-v2.pt` (55.827 parametre, 7 katsayı, maks 5 mm) desteklenmeye devam eder.
+3. **Fotoğrafla doğrulama.** Sabit kameralarda sagital (orta hat sırt/uç/uzunluk) ve koronal (sağ/sol kanat ve oluk) düzeltme bileşenleri ayrı katmanlarda %25, %50, %75 ve %100 oranlarında denenir. Görünür burun kenarını ve profilleri bozmayan, üçgen normallerini ters çevirmeyen aday seçilir; yeterli kanıt yoksa ya da aday iyileştirmiyorsa FLAME çıktısı korunur.
 
-Paketlenen ağırlık `assets/learned_nose/nose-v2.pt` bulunduğunda bu aşamalar normal uygulama yüklemesinde çalışır. Üç veya beş fotoğrafla kullanılabilir. `meta.json` içindeki `nose_refinement`, seçilen kuvveti, gözlenen kenar hatasını ve karar nedenini kaydeder. Ölçü değerleri model ölçeğindedir.
+Paketlenen ağırlık `assets/learned_nose/nose-v3.pt` bulunduğunda bu aşamalar normal uygulama yüklemesinde çalışır. Üç veya beş fotoğrafla kullanılabilir. `meta.json` içindeki `nose_refinement`, seçilen kuvveti (`fraction`, `sagittal_fraction`, `alar_fraction`), gözlenen kenar hatasını ve karar nedenini kaydeder. Ölçü değerleri model ölçeğindedir.
 
 ## Eğitimi yeniden üretme
 
@@ -25,11 +25,12 @@ Yayınlanan ön eğitim, PR #12'nin sentetik ağırlıklarından başlatıldı. 
 Mevcut uygulama ile bir fotoğraf setini karşılaştırmak için:
 
 ```sh
-python scripts/run_dir.py /foto/klasoru nose-v2 --debug
+python scripts/run_dir.py /foto/klasoru nose-v3 --debug
+python scripts/run_dir.py /foto/klasoru nose-v2 --nose-checkpoint assets/learned_nose/nose-v2.pt --debug
 python scripts/run_dir.py /foto/klasoru nose-baseline --no-learned-nose --debug
 ```
 
-Başka bir ağırlık denemek için `--nose-checkpoint DOSYA` kullanılabilir. Ölçüm ve komut bilgileri için [ağırlık kaydına](../assets/learned_nose/nose-v2.json) bakın.
+Başka bir ağırlık denemek için `--nose-checkpoint DOSYA` kullanılabilir (ör. önceki sürüm `assets/learned_nose/nose-v2.pt`). Ölçüm ve komut bilgileri için [v3 ağırlık kaydına](../assets/learned_nose/nose-v3.json) ve [v2 ağırlık kaydına](../assets/learned_nose/nose-v2.json) bakın.
 
 ## Gerçek tarama verisi
 
