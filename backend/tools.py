@@ -13,8 +13,10 @@ from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import load_masks
 
 V_GLABELLA = 3704
-KEMER_T = 0.42  # kemer aracının merkezi (kök 0, uç 1)
+KEMER_T = 0.42  # belirgin kemer yoksa kemer aracının merkezi (kök 0, uç 1)
 KEMER_HALF = 0.32  # yarı genişlik
+KEMER_MIN_MM = 0.4  # bu kadar taşma yoksa kemer yok sayılır
+KEMER_REST = 0.55  # kemer yoksa merkez: kök-uç üstü aralığının bu oranı
 V_COLUMELLA = 3573
 
 
@@ -31,6 +33,35 @@ def window(t, c, h):
     """t'de merkezi c, yarı genişliği h olan cos² penceresi."""
     x = np.clip((t - c) / h, -1, 1)
     return np.cos(x * np.pi / 2) ** 2
+
+
+def _kemer_center(t, h, mid_m):
+    """Kişiye özel kemer: (merkez, yarı genişlik, uç üstü noktası) - kök 0, uç 1 ölçeğinde.
+
+    Uç üstü noktası (supratip): sırt çizgisinin uç lobülüne ulaştığı yer, %60–92 arasında sırtın en yüksek
+    noktası. Kemer kök ile bu nokta arasındadır: düz çizgiden belirgin taşma (kemer) varsa taşmanın ağırlık
+    merkezi, yoksa kök-uç üstü aralığının %55'i (kemik-kıkırdak birleşimi civarı). Genişlik de bu aralığa
+    göre ölçeklenir; araç uç üstünden sonra hareket etmez (burun ucu sivrilmez)."""
+    if not mid_m.any():
+        return KEMER_T, KEMER_HALF, 0.78
+    tp = np.concatenate([[0.0], t[mid_m], [1.0]])
+    hp = np.concatenate([[0.0], h[mid_m], [0.0]])
+    g = np.linspace(0.0, 1.0, 101)
+    K = np.exp(-0.5 * ((g[:, None] - tp[None, :]) / 0.07) ** 2)
+    hr = (K @ hp) / np.maximum(K.sum(1), 1e-6)
+    sup = (g >= 0.60) & (g <= 0.92)
+    e = int(np.flatnonzero(sup)[np.argmax(hr[sup])])
+    t_sup = float(g[e])
+    base = hr[0] + (hr[e] - hr[0]) * g / max(t_sup, 1e-6)
+    rng = (g >= 0.18) & (g <= t_sup - 0.12)
+    dev = np.where(rng, hr - base, 0.0)
+    if dev.max() >= KEMER_MIN_MM:
+        pos = np.maximum(dev - 0.5 * dev.max(), 0.0)
+        c = float((pos * g).sum() / pos.sum())
+    else:
+        c = KEMER_REST * t_sup
+    half = float(np.clip(0.42 * t_sup, 0.25, 0.36))
+    return c, half, t_sup
 
 
 def build_tools(verts: np.ndarray, mp_lmk3d: dict):
@@ -112,13 +143,16 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
         tools.append(dict(id=tid, name=name, unit=unit, min=lo, max=hi, view=view, kind=kind, level=level,
                           idx=sel.tolist(), w=np.round(w[sel], 4).tolist(), **kw))
 
-    # 1) Burun sırtı kemeri: sabit anatomik konum (kök-uç ekseninin %42'si, kemik-kıkırdak birleşimi civarı).
-    # Önceden kişinin algılanan sırt profilinden seçiliyordu; uç üstü dolgun burunlarda tepe %67'ye kayıp
-    # kaydırıcı burun ucunu sivriltiyordu. Ucun %80'inden sonrası hareket etmez.
-    prof_t = window(t, KEMER_T, KEMER_HALF)
+    # 1) Burun sırtı kemeri: kişiye özel merkez. Kemer, kökten uç üstüne (supratip, ~%75) çekilen düz çizgiden
+    # sırtın en çok taştığı yerdir (yalnız %25–65 aralığında aranır). Kök-uç çizgisine göre en yüksek nokta
+    # kullanıldığında uç lobülü / dolgun uç üstü tepeyi %67–80'e çekiyor, kaydırıcı burun ucunu sivriltiyordu.
+    # Belirgin kemer yoksa (taşma < KEMER_MIN_MM) varsayılan anatomik konum (%42). Ucun %80'inden sonrası oynamaz.
+    t_kemer, k_half, t_sup = _kemer_center(t, h, mid_m)
+    prof_t = window(t, t_kemer, k_half)
     dorsal = smoothstep(-5.0, 0.0, h)
     sx = np.clip(0.25 * W_alar, 8.0, 11.5)
-    w = norm1(b * prof_t * dorsal * smoothstep(0.02, 0.14, t) * smoothstep(0.82, 0.62, t) * gauss(x_loc, sx))
+    w = norm1(b * prof_t * dorsal * smoothstep(0.02, 0.14, t) * smoothstep(t_sup + 0.04, t_sup - 0.14, t)
+              * gauss(x_loc, sx))
     lo_kemer = -int(np.clip(np.ceil(h_crest + 1.2), 4, 8))
     add("kemer", "Burun sırtı kemeri", "mm", lo_kemer, 2, "profil", "translate", w, dir=nd.tolist())
 
@@ -211,7 +245,7 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
 
     # 12) Uç üstü çukurluğu (supratip): + değer çukuru derinleştirir
     # pencere 0.20 -> 0.26: kaba FLAME ağında 3-4 üçgenlik alan köşeli "V" çentik veriyordu; uçta ağırlık ~0.06
-    w = norm1(b * window(t, 0.78, 0.26) * gauss(x_loc, 7.0) * smoothstep(-6.0, -1.0, h))
+    w = norm1(b * window(t, float(np.clip(t_sup, 0.68, 0.88)), 0.26) * gauss(x_loc, 7.0) * smoothstep(-6.0, -1.0, h))
     # referans görünüm profil: çukur sırt çizgisinde, 45°den bakınca 2 mm'lik değişim neredeyse görünmüyor
     add("uc_ustu", "Uç üstü çukurluğu", "mm", -2, 2, "profil", "translate", w, level="ek", dir=(-nd).tolist())
 
@@ -225,6 +259,8 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
         columella=(Col / 1000).tolist(),
         subnasale=(S / 1000).tolist(),
         hump_t=round(t_hump, 3),
+        kemer_t=round(t_kemer, 3),
+        supratip_t=round(t_sup, 3),
         hump_mm=round(h_crest, 2),
     )
     if 0 in mp_lmk3d:

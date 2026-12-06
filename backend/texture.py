@@ -187,7 +187,7 @@ def _side_visible(vt, faces, T0):
 
 def _texel_regions(uv, F, B):
     """Her geçerli texel için bölge etiketleri, sürekli barycentric ağırlıklar ve 3B ten komşuluk grafı."""
-    if "r9" not in _region_cache:
+    if "r10" not in _region_cache:
         from scipy.spatial import cKDTree
 
         from .fit import get_flame
@@ -310,7 +310,7 @@ def _texel_regions(uv, F, B):
         # ışık alan burun teni (referans parlaklık): burun, öne/yukarı bakan, alt yüz değil
         lit_v = (nose_v & (nrm[:, 1] > -0.1) & (nrm[:, 2] > 0.3)).astype(np.float32)
 
-        _region_cache["r9"] = dict(
+        _region_cache["r10"] = dict(
             region=lab[tv[:, 0]],
             eyeball_face=eyeball_face,
             face_tx=face[tv].all(1),
@@ -331,8 +331,12 @@ def _texel_regions(uv, F, B):
             skin_node=skin_node,
             skin_adj=skin_adj,
             skin_deg=skin_deg,
+            full_adj=full_adj,
+            full_deg=full_deg,
+            hair_prior_v=hp_v,
+            eye_v=(lab == 2),
         )
-    return _region_cache["r9"]
+    return _region_cache["r10"]
 
 
 def _feather(vis, valid, face_vf_blur, rest_vf_blur):
@@ -605,76 +609,204 @@ def _sample_wrap_256(tex, u, v):
             + (tex[y1, x0] * (1.0 - fx) + tex[y1, x1] * fx) * fy)
 
 
-def _diffuse_skin_3d(C, Wsum, B, reg, skin_global):
-    """3B mesh komşuluk grafında harmonik ten dolgusu:
-    çene altı sakalı sakal tonunda, burun altı gölgede, boyun/kulak kendi yerel renginde dolar."""
-    n_v = reg["n_verts"]
-    tv = reg["tv"]
-    skin_node = reg["skin_node"]
-    skin_adj = reg["skin_adj"]
-    skin_deg = reg["skin_deg"]
-
-    obs = (reg["region"] == 0) & (Wsum > 0.015)
-    v_num = np.zeros((n_v, 3), np.float32)
-    v_den = np.zeros(n_v, np.float32)
-    if obs.any():
-        tv_o = tv[obs]
-        B_o = B[obs]
-        W_o = Wsum[obs]
-        C_o = C[obs]
-        for k in range(3):
-            wk = W_o * B_o[:, k]
-            np.add.at(v_num, tv_o[:, k], C_o * wk[:, None])
-            np.add.at(v_den, tv_o[:, k], wk)
-
-    known = (v_den > 1e-5) & skin_node
-    v_col = np.broadcast_to(skin_global[None, :], (n_v, 3)).copy()
-    v_col[known] = v_num[known] / v_den[known, None]
-
-    unknown = skin_node & ~known
-    has_nbr = unknown & (skin_deg > 0)
-    if has_nbr.any():
-        deg_safe = np.maximum(skin_deg, 1.0)[:, None]
-        for _ in range(40):
-            nbr_avg = (skin_adj @ v_col) / deg_safe
-            v_col[has_nbr] = nbr_avg[has_nbr]
-
-    return np.clip((v_col[tv] * B[..., None]).sum(1), 0.0, 1.0).astype(np.float32)
+HAIR_EX_MIN = 40       # px; saç örneği karesinin en küçük kenarı (daha küçükse fotoğraf saç dokusu kullanılmaz)
+HAIR_EX_MAX = 220      # px
+HAIR_DETAIL_AMP = 0.85  # fotoğraf saç ayrıntısının genliği (log parlaklık)
+HAIR_DETAIL_MM = 3.0   # bu ölçeğin altındaki saç ayrıntısı taşınır
+HAIR_DETAIL_CLIP = 0.45  # parlak yansıma / kel nokta parlamasını sınırla
+HAIR_NONPROF_W = 0.04  # profil varken ön/çapraz saç gözleminin saç rengi ağırlığı
+HAIR_PRIOR_MU = 0.08
+SOFT_EDGE_ITERS = 3    # sağ şerit görülen/dolgu geçişinin mesh üzerinde yumuşatma adımı
+CHIN_EX_MM = 30.0      # ön fotoğraftan alınan çene/sakal ayrıntı karesi (mm)
+CHIN_REACH_MM = 45.0   # çene altı dolgusunda bu yarıçapta çene ayrıntısı   # görülmeyen yerde şablon saç sınırına çekim (~9 kenar ölçeği)
+FILL_OBS_LAM = 40.0    # gözlenen köşe renklerine bağlılık (harmonik dolgu)
 
 
-def _synth_back_fill(P, hair_prob, skin_3d, wt_valid, face_tx, hair_palette):
-    """3B-dikişsiz arka dolgu: yerel 3B ten rengi + yalnızca uzak görünmeyen bölgelerde ince doku."""
+def _harmonic_fill(adj, deg, obs, conf, prior=None, mu=1e-3):
+    """Mesh grafında yumuşak kısıtlı harmonik dolgu: (L + lam C + mu I) x = lam C o + mu prior.
+    Gözlenen köşeler kendi renginde kalır, görülmeyenler komşulardan düzgünce (dikişsiz) dolar."""
+    from scipy.sparse import diags
+    from scipy.sparse.linalg import splu
+
+    n = len(deg)
+    L = diags(deg.astype(np.float64)) - adj.astype(np.float64)
+    c = FILL_OBS_LAM * np.clip(conf, 0.0, 1.0).astype(np.float64)
+    M = (L + diags(c + mu)).tocsc()
+    if prior is None:
+        prior = np.zeros_like(obs)
+    rhs = c.reshape(-1, *([1] * (obs.ndim - 1))) * obs + mu * prior
+    return splu(M).solve(np.asarray(rhs, np.float64).reshape(n, -1)).reshape(obs.shape).astype(np.float32)
+
+
+def _hair_exemplar(cams, images, hair_masks, masks, P, log=print):
+    """Fotoğraftaki en geniş temiz saç alanından döşenebilir log-parlaklık ayrıntı karosu (256x256) ve
+    karonun mm boyu. Arka kafa bu gerçek saç ayrıntısıyla doldurulur (yapay çizgili gürültü yerine)."""
+    best = None
+    for vi, (cam, img) in enumerate(zip(cams, images)):
+        if hair_masks is None or hair_masks[vi] is None:
+            continue
+        hm = hair_masks[vi].astype(np.uint8)
+        if masks is not None:
+            hm &= masks[vi].astype(np.uint8)
+        hm = cv2.erode(hm, np.ones((9, 9), np.uint8))
+        hm[:1], hm[-1:], hm[:, :1], hm[:, -1:] = 0, 0, 0, 0  # görüntü kenarı da sınır sayılır
+        if hm.sum() < HAIR_EX_MIN ** 2:
+            continue
+        dt = cv2.distanceTransform(hm, cv2.DIST_L2, 5)
+        y, x = np.unravel_index(int(np.argmax(dt)), dt.shape)
+        side = int(min(1.4 * dt[y, x], HAIR_EX_MAX))
+        if side >= HAIR_EX_MIN and (best is None or side > best[0]):
+            best = (side, vi, x, y)
+    if best is None:
+        return None, None
+    side, vi, x, y = best
+    z = float(cams[vi].project(P.mean(0, keepdims=True))[1][0])
+    tile, tile_mm = _detail_tile(images[vi], x, y, side, z * 1000.0 / cams[vi].f)
+    if tile is not None:
+        log(f"saç ayrıntı örneği: görünüm {vi}, {side} px kare, karo {tile_mm:.0f} mm")
+    return tile, tile_mm
+
+
+def _detail_tile(img, x, y, side, mm_px, min_side=HAIR_EX_MIN):
+    """Görüntüde (x, y) merkezli kareden döşenebilir log-parlaklık ayrıntı karosu (256x256) ve mm boyu."""
+    H, W = img.shape[:2]
+    side = int(min(side, 2 * x, 2 * y, 2 * (W - x), 2 * (H - y)))  # karenin görüntü içinde kalması
+    if side < min_side:
+        return None, None
+    h = side // 2
+    patch = _SRGB_TO_LIN_LUT[img[y - h:y - h + side, x - h:x - h + side]]
+    lum = patch @ np.array([0.2126, 0.7152, 0.0722], np.float32) + 1e-3
+    # yalnız ince tel ayrıntısı (~3 mm altı): büyük ölçekli tutam/ışık deseni tekrarlanınca göze batıyor
+    base = cv2.GaussianBlur(lum, (0, 0), max(1.5, HAIR_DETAIL_MM / mm_px))
+    d = np.clip(np.log(np.clip(lum / base, 0.25, 4.0)), -HAIR_DETAIL_CLIP, HAIR_DETAIL_CLIP)
+    d -= d.mean()
+    # aynasız döşenebilir karo: yarım kaydırılmış kopya ile kenarlarda çapraz geçiş (dikiş merkezde gizli)
+    g = np.sin(np.linspace(0, np.pi, side, endpoint=False)) ** 2
+    wgt = np.outer(g, g)
+    sh = np.roll(np.roll(d, side // 2, 0), side // 2, 1)
+    t = wgt * d + (1 - wgt) * sh
+    t = t / (np.sqrt(wgt ** 2 + (1 - wgt) ** 2) + 1e-6)  # karışımda azalan varyansı geri kazandır
+    tile = cv2.resize(t.astype(np.float32), (256, 256), interpolation=cv2.INTER_AREA)
+    return tile, side * mm_px
+
+
+def _chin_tile(cams, images, P, N, reg):
+    """Ön fotoğrafta çenenin (sakal/ten) ayrıntı karosu; çene altı görünmediği için oradan taşınır."""
+    face = reg["face_tx"]
+    if not face.any():
+        return None, None, None
+    c = P.mean(0)
+    mid = face & (np.abs(P[:, 0] - c[0]) < 0.01)
+    if not mid.any():
+        return None, None, None
+    chin = P[mid][np.argmin(P[mid, 1])].copy()  # yüz orta hattının en alt noktası
+    c0 = chin.copy()
+    c0[1] += 0.012  # çenenin önden görünen yüzü
+    fz = [((cam.center() - c) / (np.linalg.norm(cam.center() - c) + 1e-12))[2] for cam in cams]
+    vi = int(np.argmax(fz))
+    px, z = cams[vi].project(c0[None])
+    mm_px = float(z[0]) * 1000.0 / cams[vi].f
+    tile, tile_mm = _detail_tile(images[vi], int(px[0, 0]), int(px[0, 1]), CHIN_EX_MM / mm_px, mm_px, min_side=20)
+    return tile, tile_mm, chin
+
+
+def _triplanar(tile, tile_mm, P, N):
+    """Dikişsiz üç düzlemli örnekleme (küresel açı haritasındaki arka orta dikiş yok)."""
+    Q = P * 1000.0 / tile_mm
+    w = np.abs(N) ** 4
+    w /= w.sum(1, keepdims=True) + 1e-9
+    sx = _sample_wrap_256(tile, Q[:, 2], -Q[:, 1])  # yan yüzey: profil fotoğrafı yönü
+    sz = _sample_wrap_256(tile, Q[:, 0], -Q[:, 1])  # arka
+    sy = _sample_wrap_256(tile, Q[:, 0], Q[:, 2])   # tepe
+    return w[:, 0] * sx + w[:, 1] * sy + w[:, 2] * sz
+
+
+def _splat(idx, val, n):
+    """np.add.at yerine bincount (çok daha hızlı); val (N,) ya da (N,C)."""
+    if val.ndim == 1:
+        return np.bincount(idx, weights=val, minlength=n)
+    return np.stack([np.bincount(idx, weights=val[:, c], minlength=n) for c in range(val.shape[1])], 1)
+
+
+def _observed_fill(C, Wsum, ws, hair_raw_list, B, P, N, reg, skin_global, wt_valid, face_tx,
+                   cams, images, hair_masks, masks, nose_only=None, log=print):
+    """Görülmeyen yüzey (arka kafa, kulak arkası, çene altı, boyun) dolgusu.
+    Düşük frekans: gözlenen texel renkleri köşelere toplanıp tüm mesh grafında harmonik dolgu; arka saç yan/üst
+    saçın gerçek renginde, ense saç çizgisi yan saç bitişi yüksekliğinde dikişsiz (sabit palet/yatay çizgi yok).
+    Yüksek frekans: fotoğrafın kendi saç ayrıntısı (üç düzlemli), saç oranı da gözlemden harmonik."""
+    tv, nV = reg["tv"], reg["n_verts"]
+    conf_t = (np.clip((Wsum - 0.05) / 0.25, 0.0, 1.0) * (reg["region"] != 2)).astype(np.float32)
+    hair_t = np.zeros(len(Wsum), np.float32)
+    for w_, h_ in zip(ws, hair_raw_list):
+        hair_t += w_ * h_
+    hair_t /= np.maximum(Wsum, 1e-6)
+    num = np.zeros((nV, 3), np.float64)
+    hnum = np.zeros(nV, np.float64)
+    den = np.zeros(nV, np.float64)
+    cnt = np.zeros(nV, np.float64)
+    for k in range(3):
+        wk = conf_t * B[:, k]
+        num += _splat(tv[:, k], C * wk[:, None], nV)
+        hnum += _splat(tv[:, k], hair_t * wk, nV)
+        den += _splat(tv[:, k], wk, nV)
+        cnt += _splat(tv[:, k], B[:, k], nV)
+    conf_v = den / np.maximum(cnt, 1e-6)
+    o = num / np.maximum(den, 1e-9)[:, None]
+    ho = hnum / np.maximum(den, 1e-9)
+    adj, deg = reg["full_adj"], reg["full_deg"]
+    # saç ve ten rengi ayrı yayılır (tek alan arka saçı boyun/kulak tenine doğru açıyordu), saç oranıyla karışır
+    hnum_c = np.zeros((nV, 3), np.float64)
+    hden = np.zeros(nV, np.float64)
+    # arka saç rengine en iyi tanık yan saçtır (profil fotoğrafı dik bakar); ön/çapraz fotoğrafın yatık
+    # gördüğü tepe saçı derinin parlamasıyla açık görünüyor, arka saçı yan saçtan açık yapıyordu
+    hw = conf_t * hair_t
+    if nose_only is not None and any(nose_only):
+        prof_share = np.sum([w_ for w_, p_ in zip(ws, nose_only) if p_], 0) / np.maximum(Wsum, 1e-6)
+        hw = hw * (HAIR_NONPROF_W + (1.0 - HAIR_NONPROF_W) * np.clip(prof_share, 0.0, 1.0))
+    for k in range(3):
+        wk = hw * B[:, k]
+        hnum_c += _splat(tv[:, k], C * wk[:, None], nV)
+        hden += _splat(tv[:, k], wk, nV)
+    sden = np.zeros(nV, np.float64)
+    snum_c = np.zeros((nV, 3), np.float64)
+    for k in range(3):
+        wk = conf_t * (1.0 - hair_t) * B[:, k]
+        snum_c += _splat(tv[:, k], C * wk[:, None], nV)
+        sden += _splat(tv[:, k], wk, nV)
+    hconf = hden / np.maximum(cnt, 1e-6)
+    sconf = sden / np.maximum(cnt, 1e-6)
+    hair_med = (hnum_c.sum(0) / max(hden.sum(), 1e-9)) if hden.sum() > 1.0 else skin_global * 0.5
+    hair_col = _harmonic_fill(adj, deg, hnum_c / np.maximum(hden, 1e-9)[:, None], hconf,
+                              prior=np.broadcast_to(hair_med, o.shape))
+    skin_col = _harmonic_fill(adj, deg, snum_c / np.maximum(sden, 1e-9)[:, None], sconf,
+                              prior=np.broadcast_to(skin_global, o.shape))
+    hair_v = _harmonic_fill(adj, deg, ho, conf_v, prior=reg["hair_prior_v"].astype(np.float64), mu=HAIR_PRIOR_MU)
+    # ten saçtan ~5 kat parlak: %15 ten karışımı bile arka saçı belirgin açıyordu -> saç oranı keskinleştirilir
+    h_t = _smoothstep(0.25, 0.75, (hair_v[tv] * B).sum(1)).astype(np.float32)
+    hc = (hair_col[tv] * B[..., None]).sum(1)
+    sc = (skin_col[tv] * B[..., None]).sum(1)
+    fill = np.clip(h_t[:, None] * hc + (1.0 - h_t[:, None]) * sc, 0.0, 1.0)
+
+    tile, tile_mm = _hair_exemplar(cams, images, hair_masks, masks, P, log)
+    if tile is not None:
+        mult = np.exp(HAIR_DETAIL_AMP * _triplanar(tile, tile_mm, P, N))
+        fill = fill * (1.0 + h_t * (mult - 1.0))[:, None]
+    # çene altı: ön fotoğraftaki çene/sakal ayrıntısı (düz gri leke yerine)
+    ctile, ctile_mm, chin = _chin_tile(cams, images, P, N, reg)
+    log(f"çene altı ayrıntısı: {'ön fotoğraftan' if ctile is not None else 'yok'}")
+    if ctile is not None:
+        g = np.exp(-0.5 * (np.linalg.norm(P - chin, axis=1) * 1000.0 / CHIN_REACH_MM) ** 2) * (1.0 - h_t)
+        mult = np.exp(HAIR_DETAIL_AMP * _triplanar(ctile, ctile_mm, P, N))
+        fill = fill * (1.0 + g * (mult - 1.0))[:, None]
+    _, s_noise = _get_noise_textures()
     c = P.mean(0)
     d = P - c
-    r = np.linalg.norm(d, axis=1) + 1e-8
-    az = np.arctan2(d[:, 0], d[:, 2])
-    el = np.arcsin(np.clip(d[:, 1] / r, -1.0, 1.0))
-
-    u = (az / (2.0 * np.pi) + 0.5) % 1.0
-    v = np.clip(el / np.pi + 0.5, 0.0, 0.999)
-    h_noise, s_noise = _get_noise_textures()
-
-    # Yüz/çene altı/burun deliği içindeki küçük boşluklara yapay gürültü basma
-    noise_mask = np.clip(1.0 - wt_valid * 2.0, 0.0, 1.0) * (1.0 - face_tx.astype(np.float32))
-    skin_micro = _sample_wrap_256(s_noise, (u * 3.0) % 1.0, (v * 3.0) % 1.0) * noise_mask
-    skin_tex = np.clip(skin_3d + skin_micro[:, None], 0.0, 1.0).astype(np.float32)
-
-    if hair_palette is not None:
-        hp_arr = np.asarray(hair_palette, dtype=np.float32)
-        dark, mid, light = hp_arr[0], hp_arr[1], hp_arr[2]
-
-        h_val = _sample_wrap_256(h_noise, (u * 2.5) % 1.0, (v * 1.5) % 1.0)
-        t = np.clip(0.5 + 0.22 * h_val, 0.0, 1.0).astype(np.float32)
-        ao = np.clip(0.88 + 0.12 * el, 0.80, 1.0).astype(np.float32)
-        low_col = dark[None, :] + (t[:, None] / 0.5) * (mid - dark)[None, :]
-        high_col = mid[None, :] + ((t[:, None] - 0.5) / 0.5) * (light - mid)[None, :]
-        hair_tex = np.where(t[:, None] < 0.5, low_col, high_col) * ao[:, None]
-        hp = hair_prob[:, None]
-    else:
-        hair_tex = skin_tex
-        hp = np.zeros((len(P), 1), np.float32)
-
-    return np.clip(hp * hair_tex + (1.0 - hp) * skin_tex, 0.0, 1.0).astype(np.float32)
+    u = (np.arctan2(d[:, 0], -d[:, 2]) / (2.0 * np.pi) + 0.5) % 1.0  # dikiş yüz önünde (orada gözlem var)
+    v = np.clip(np.arcsin(np.clip(d[:, 1] / (np.linalg.norm(d, axis=1) + 1e-8), -1, 1)) / np.pi + 0.5, 0, 0.999)
+    noise_mask = np.clip(1.0 - wt_valid * 2.0, 0.0, 1.0) * (1.0 - face_tx.astype(np.float32)) * (1.0 - h_t)
+    fill = fill + (_sample_wrap_256(s_noise, (u * 3.0) % 1.0, (v * 3.0) % 1.0) * noise_mask)[:, None]
+    log(f"arka dolgu: gözlenen köşe oranı {(conf_v > 0.3).mean():.2f}, saç ayrıntısı {'fotoğraftan' if tile is not None else 'yok'}")
+    return np.clip(fill, 0.0, 1.0).astype(np.float32)
 
 
 def _dilate_gutter(out, valid, iters=8):
@@ -728,6 +860,9 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     reject_hair_w = reg["reject_hair_w"]
     hair_prob = reg["hair_prob"]
     eye_tx = region == 2
+    # saçlı kafa derisi (yüz/kulak dışı): profil fotoğrafları buraya da katılır; arka-yan saç gerçek
+    # fotoğraftan gelir (hizalama kayması saçta ince ayrıntı bozmaz)
+    scalp_w = (np.clip((hair_prob - 0.6) / 0.3, 0.0, 1.0) * ~face_tx * ~reg["ear_tx"]).astype(np.float32)
 
     split_x = int(TEX_SIZE * FACE_FRAC)
     face_chart_map = np.zeros(valid.shape, bool)
@@ -753,7 +888,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         de = (de_v[reg["tv"]] * B).sum(1)
         g = np.clip((de - PROFILE_SIDE_EYE_MM) / 10.0, 0.0, 1.0)
         side_w *= (g * g * (3 - 2 * g)).astype(np.float32)
-    cols, vis_raw_list, hair_hit_list, vis_clean_list, cos_w_list = [], [], [], [], []
+    cols, vis_raw_list, hair_hit_list, vis_clean_list, cos_w_list, hair_raw_list = [], [], [], [], [], []
     for vi, (cam, img) in enumerate(zip(cams, images)):
         px, depth = cam.project(P)
         inside = (px[:, 0] >= 1) & (px[:, 1] >= 1) & (px[:, 0] < cam.W - 2) & (px[:, 1] < cam.H - 2)
@@ -775,6 +910,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
                 vis_raw &= ~bad
                 log(f"görünüm {vi}: {bad.sum()} / {ear_vis.sum()} kulak texelinde saç/gölge atıldı")
         hair_hit = np.zeros_like(vis_raw)
+        hair_raw_list.append((hair_masks[vi][yi, xi] > 0) & vis_raw if hair_masks is not None else hair_hit)
         if hair_masks is not None:
             hm = cv2.dilate(hair_masks[vi].astype(np.uint8), np.ones((2 * HAIR_DILATE + 1,) * 2, np.uint8))
             hair_hit = (hm[yi, xi] > 0) & vis_raw
@@ -794,7 +930,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         hair_hit_list.append(hair_hit)
         vc = vis_raw & ~(hair_hit & (reject_hair_w > 0.5))
         if nose_only[vi]:
-            vc &= (nose_w > 0.5) | (side_w > 0.5)
+            vc &= (nose_w > 0.5) | (side_w > 0.5) | (scalp_w > 0.5)
         vis_clean_list.append(vc)
         cols.append(col)
 
@@ -813,7 +949,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     if prof_idx:
         for p in prof_idx:
             sw = side_w if ear_ok[p] else side_w * (~ear_tx)
-            ws[p] = (ws[p] * np.maximum(nose_w, sw)).astype(np.float32)
+            ws[p] = (ws[p] * np.maximum(np.maximum(nose_w, sw), scalp_w)).astype(np.float32)
         dom = np.clip(np.max([ws[p] for p in prof_idx], 0) / PROFILE_NOSE_FULL, 0.0, 1.0)
         for vi in range(len(cams)):
             if not nose_only[vi]:
@@ -858,16 +994,8 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     else:
         skin_global = np.median(C[seen], 0) if seen.any() else np.array([0.45, 0.30, 0.22], np.float32)
 
-    skin_3d = _diffuse_skin_3d(C, Wsum, B, reg, skin_global)
-
-    if hair_palette is not None:
-        hair_palette_lin = _srgb_vec_to_lin(hair_palette)
-    elif hair_color is not None:
-        hc = _srgb_vec_to_lin(hair_color)
-        hair_palette_lin = np.stack([hc * 0.72, hc, np.clip(hc * 1.25, 0.0, 1.0)])
-    else:
-        hair_palette_lin = None
-    fill_col = _synth_back_fill(P, hair_prob, skin_3d, wt_valid, face_tx, hair_palette_lin)
+    fill_col = _observed_fill(C, Wsum, ws, hair_raw_list, B, P, N, reg, skin_global, wt_valid, face_tx,
+                              cams, images, hair_masks, masks, nose_only, log)
 
     fill_full = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.float32)
     fill_full[valid] = fill_col
@@ -884,6 +1012,17 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     scalp_map = np.zeros(valid.shape, bool)
     scalp_map[valid] = region == 1
     a = np.where(scalp_map, a_scalp, a)
+    # Görülen/dolgu geçişi 3B yüzeyde de yumuşatılır: atlas bulanıklığı sağ şeritte yalnız 1-2 mm ediyordu ve
+    # yüz haritası kenarında (çene altı) hiç yoktu; profil saç bölgesi ve çene altında keskin kenarlı leke kalıyordu
+    tv = reg["tv"]
+    nV = reg["n_verts"]
+    cv_ = _splat(tv.ravel(), (wt_valid[:, None] * B).ravel(), nV) / np.maximum(_splat(tv.ravel(), B.ravel(), nV), 1e-6)
+    adj, deg = reg["full_adj"], np.maximum(reg["full_deg"], 1.0)
+    for _ in range(SOFT_EDGE_ITERS):
+        cv_ = 0.5 * cv_ + 0.5 * (adj @ cv_) / deg
+    a_soft = np.ones(valid.shape, np.float32)
+    a_soft[valid] = np.clip((cv_[tv] * B).sum(1) * 1.6, 0.0, 1.0)
+    a = a * a_soft  # yüz haritası kenarı (çene altı dikişi) dahil; gözlenen yüzde a_soft ~1
     eye = np.zeros(valid.shape, bool)
     eye[valid] = eye_tx
     a = np.where(eye, 1.0, a)[..., None]

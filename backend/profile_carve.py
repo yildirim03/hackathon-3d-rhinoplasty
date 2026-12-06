@@ -34,6 +34,9 @@ CARVE_FRONT_MM = 0.3
 CARVE_SIDE_MM = 1.5
 CARVE_WORSE_PEN = 3.0  # başlangıcından kötüleşen profil hatasının cezası
 CARVE_SYM = 2.0  # iki yan eğrinin farkına ceza (veri gerektirmedikçe simetrik kalır)
+# Alt yüz: FLAME şekil uzayı dudak/çene profilini ortalamaya yakın bırakıyor (herkeste benzer çene); aynı
+# yöntemle profil fotoğrafının dudak-çene hattına oturtulur. Dudak ve çene burundan geniş.
+LOWER_MIDLINE_MM = 16.0
 
 
 def _ss(e0, e1, x):
@@ -63,9 +66,38 @@ def _field(verts, faces):
     return w, s, n, side
 
 
-def _basis(s, side):
-    """s -> (N, 2K) düzgün çan tabanı (kontrol noktaları -0.1..1.1), iki yan için ayrı."""
-    ck = np.linspace(-0.1, 1.1, CARVE_K)
+def _field_lower(verts, faces):
+    """Alt yüz (üst dudak, dudaklar, dudak altı çukuru, çene, çene altı başlangıcı) için (ağırlık, s, normal, yan).
+    s: dudak-çene profilinin arkasındaki bir noktadan bakış açısı (subnazal 0, çenenin en alt noktası 1)."""
+    masks = load_masks()
+    P = verts * 1000.0
+    nose = np.zeros(len(P), bool)
+    nose[masks["nose"]] = True
+    face = np.zeros(len(P), bool)
+    face[masks["face"]] = True
+    for k in ("left_eyeball", "right_eyeball", "left_ear", "right_ear"):
+        face[masks[k]] = False
+    Sb = P[V_SUBNASALE]
+    mid = face & (np.abs(P[:, 0] - Sb[0]) < 8.0)
+    M = P[mid][np.argmin(P[mid, 1])]  # çenenin en alt orta noktası
+    d_nose = cKDTree(P[nose]).query(P)[0]
+    w = (face * _ss(2.0, 6.0, d_nose) * _ss(Sb[1] - 1.0, Sb[1] - 6.0, P[:, 1])
+         * np.exp(-0.5 * ((P[:, 0] - Sb[0]) / LOWER_MIDLINE_MM) ** 2))
+    C = np.array([Sb[0], 0.5 * (Sb[1] + M[1]), Sb[2] - 30.0])
+    ang = lambda Q: np.arctan2(Q[..., 2] - C[2], Q[..., 1] - C[1])
+    a0, a1 = ang(Sb), ang(M)
+    s = (ang(P) - a0) / (a1 - a0)
+    w = w * _ss(1.45, 1.25, s)  # boyuna inmesin
+    n = vertex_normals(verts, faces).copy()
+    n[:, 0] = 0.0
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+    side = 1.0 / (1.0 + np.exp(-(P[:, 0] - Sb[0]) / CARVE_SIDE_MM))
+    return w, s, n, side
+
+
+def _basis(s, side, s_max=1.1):
+    """s -> (N, 2K) düzgün çan tabanı (kontrol noktaları -0.1..s_max), iki yan için ayrı."""
+    ck = np.linspace(-0.1, s_max, CARVE_K)
     h = ck[1] - ck[0]
     B = np.exp(-0.5 * ((s[:, None] - ck[None]) / h) ** 2)
     return np.concatenate([B * side[:, None], B * (1.0 - side[:, None])], 1)
@@ -105,20 +137,22 @@ def _rows(verts, faces, cam, tree, tn, tg, allowed_f, face_w, w, Bv, n):
     return A, r
 
 
-def carve_profile_nose(verts, flame, prof, guard, profile_match, log=print, front_check=None):
+def carve_profile_nose(verts, flame, prof, guard, profile_match, log=print, front_check=None, region="nose"):
     """prof: [(ad, kamera, hedef)] kabul edilmiş profiller; guard: [(ad, kamera, hedef)] ön/çapraz görünümler.
-    Döndürür (köşeler, özet)."""
+    region: "nose" (burun sırtı/ucu) ya da "lower" (dudaklar/çene). Döndürür (köşeler, özet)."""
+    lower = region == "lower"
+    title = "Alt yüz (dudak/çene) profil oturtması" if lower else "Profil burun hattı oturtması"
     faces = flame.faces
     from .fit import _sil_setup
 
     S = _sil_setup(flame)
     allowed_f = S["allowed_f"]
-    w, s, n, side = _field(verts.astype(np.float64), faces)
+    w, s, n, side = (_field_lower if lower else _field)(verts.astype(np.float64), faces)
     face_w = w[faces].max(1)
     tgs = [(name, cam, *_target_normals(tg), tg) for name, cam, tg in prof if tg is not None and len(tg) > 50]
     if not tgs:
         return verts, None
-    Bv = _basis(s, side)
+    Bv = _basis(s, side, s_max=1.4 if lower else 1.1)
     K = CARVE_K
     D2 = np.diff(np.eye(K), 2, axis=0)
     one = CARVE_SMOOTH * D2.T @ D2 + CARVE_RIDGE * np.eye(K)
@@ -182,11 +216,11 @@ def carve_profile_nose(verts, flame, prof, guard, profile_match, log=print, fron
     gain = [before[k] - after[k] for k in before if before[k] is not None and after.get(k) is not None]
     if not gain or np.mean(gain) < 0.05 or min(gain) < -0.05:
         summary["applied"] = False
-        log(f"Profil burun hattı oturtması uygulanmadı: {summary}")
+        log(f"{title} uygulanmadı: {summary}")
         return verts, summary
     # ön burun silüeti bozulmasın (çaprazlar yalnız raporlanır)
     summary["guard_mm"] = {}
-    for name, cam, tg in guard:
+    for name, cam, tg in ([] if lower else guard):
         if tg is None:
             continue
         m0, m1 = profile_match(base, cam, tg), profile_match(V, cam, tg)
@@ -202,8 +236,8 @@ def carve_profile_nose(verts, flame, prof, guard, profile_match, log=print, fron
         summary["front_mm"] = (round(f0, 2), round(f1, 2))
         if f1 > f0 + CARVE_FRONT_MM:
             summary.update(applied=False, guard="front")
-            log(f"Profil burun hattı oturtması geri alındı (ön burun noktaları kötüleşti): {summary}")
+            log(f"{title} geri alındı (ön fotoğraf noktaları kötüleşti): {summary}")
             return verts, summary
     summary["applied"] = True
-    log(f"Profil burun hattı oturtması (ort. mm, önce -> sonra): {summary}")
+    log(f"{title} (ort. mm, önce -> sonra): {summary}")
     return V.astype(verts.dtype), summary

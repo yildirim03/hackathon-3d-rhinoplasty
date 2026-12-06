@@ -334,27 +334,40 @@ def looks_like_video(data: bytes) -> bool:
             or (head[:4] == b"RIFF" and head[8:11] == b"AVI"))
 
 
-def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print) -> tuple[dict, dict]:
-    """Eksik yuvalar için JPEG baytları ve özet bilgi döndürür."""
+def _jpg(img) -> bytes | None:
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    return buf.tobytes() if ok else None
+
+
+def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print, support: bool = True) -> tuple[dict, dict]:
+    """Eksik yuvalar için JPEG baytları ve özet bilgi döndürür.
+
+    support=True: fotoğrafı zaten olan profil yanları için de videonun profil karesi "<yuva>_v" anahtarıyla
+    döndürülür (destekleyici ek profil görünümü; fotoğrafın yerine geçmez)."""
     if not looks_like_video(data):
         raise ValueError("Video biçimi tanınmadı (MP4, MOV, WebM, MKV ya da AVI olmalı).")
     t0 = time.perf_counter()
+    have0 = set(have)
     gpu = {}
-    if any(slot not in have for slot in ("right90", "left90")):
+    if support or any(slot not in have0 for slot in ("right90", "left90")):
         try:
             gpu = gpu_profiles(data, log=log)
         except Exception as e:  # noqa: BLE001 - GPU yolu olmazsa anahtar kare yolu profil de seçer
             log(f"video: GPU profil seçimi başarısız ({type(e).__name__}: {e}), anahtar karelere geçiliyor")
+    # fotoğrafı olan yuvanın video karesi fotoğrafın yerine yazılmaz (önceden yazılıyordu): destek olarak ayrı
+    sup = {f"{k}_v": v for k, v in gpu.items() if k in have0} if support else {}
+    gpu = {k: v for k, v in gpu.items() if k not in have0}
     have = list(have) + list(gpu)
     missing = [s for s in TARGETS if s not in have]
     if not missing:
         out = {}
-        for slot, img in gpu.items():
-            ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
-            if ok:
-                out[slot] = buf.tobytes()
-        info = dict(frames=len(gpu), faces=len(gpu), used=sorted(out), gpu_profiles=sorted(gpu),
-                    yaw_range=None, seconds=round(time.perf_counter() - t0, 2))
+        for slot, img in {**gpu, **sup}.items():
+            b = _jpg(img)
+            if b:
+                out[slot] = b
+        info = dict(frames=len(gpu) + len(sup), faces=len(gpu) + len(sup), used=sorted(out),
+                    gpu_profiles=sorted(gpu), support=sorted(sup), yaw_range=None,
+                    seconds=round(time.perf_counter() - t0, 2))
         log(f"video: {info}")
         return out, info
 
@@ -385,16 +398,17 @@ def frames_for_slots(data: bytes, have, name: str = "video.mp4", log=print) -> t
         except OSError:
             pass
     out = {}
-    for slot, img in gpu.items():
-        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
-        if ok:
-            out[slot] = buf.tobytes()
+    for slot, img in {**gpu, **sup}.items():
+        b = _jpg(img)
+        if b:
+            out[slot] = b
     for slot, c in chosen.items():
         ok, buf = cv2.imencode(".jpg", cv2.cvtColor(c["img"], cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
         if ok:
             out[slot] = buf.tobytes()
     yaws = [c["yaw"] for c in cands if c["yaw"] is not None]
     info = dict(frames=len(frames) + n_extra, faces=len(cands), used=sorted(out), gpu_profiles=sorted(gpu),
+                support=sorted(sup),
                 yaw_range=[round(min(yaws), 1), round(max(yaws), 1)] if yaws else None,
                 seconds=round(time.perf_counter() - t0, 2))
     log(f"video: {info}")

@@ -144,6 +144,8 @@ function updateBuildButton() {
 
 // ---------- Toplu yükleme: açı otomatik bulunur, video eksik açıları tamamlar ----------
 let videoFile = null;
+const MAX_EXTRA = 6;
+let extraFiles = []; // yuvaya girmeyen fazladan fotoğraflar (destekleyici görünüm)
 let uploadGen = 0; // "Yeni kişi" ile artar; eski kişinin geç gelen sonuçları atılır
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -192,14 +194,18 @@ async function bulkAdd(list) {
   const slotEl = {};
   document.querySelectorAll(".slot").forEach((el) => (slotEl[el._id] = el));
   for (const s of SLOTS) if (best[s.id]) setFile(s, slotEl[s.id], best[s.id].file);
+  // yuvaya girmeyen ama açısı bulunan fotoğraflar atılmaz: destekleyici ek görünüm olarak gönderilir
+  const chosen = new Set(Object.values(best).map((b) => b.file));
+  for (const r of results) if (r.pose && !chosen.has(r.file) && extraFiles.length < MAX_EXTRA) extraFiles.push(r.file);
   if (best.right90 || best.left90) document.querySelector("details.optional").open = true;
   const placed = Object.keys(best).length;
-  const skipped = results.length - Object.values(best).length;
+  const skipped = results.length - Object.values(best).length - results.filter((r) => extraFiles.includes(r.file)).length;
   const miss = SLOTS.filter((s) => s.req && !files[s.id]).map((s) => s.title);
   msg.innerHTML = [
     imgs.length ? `${placed} fotoğraf yerleşti` : "",
-    skipped ? `${skipped} fotoğrafın açısı bulunamadı ya da fazlaydı` : "",
-    videoFile ? `Video: ${esc(videoFile.name)} (eksik açılar videodan alınacak)` : "",
+    extraFiles.length ? `${extraFiles.length} ek fotoğraf destek olarak kullanılacak` : "",
+    skipped > 0 ? `${skipped} fotoğrafın açısı bulunamadı` : "",
+    videoFile ? `Video: ${esc(videoFile.name)} (eksik açılar ve ek profil kareleri videodan alınacak)` : "",
     miss.length && !videoFile ? `Eksik: ${miss.join(", ")}` : "",
   ].filter(Boolean).join(" · ");
   updateBuildButton();
@@ -261,6 +267,7 @@ $("#btn-build").addEventListener("click", async () => {
   try {
     const fd = new FormData();
     for (const [k, f] of Object.entries(files)) fd.append(k, f);
+    extraFiles.forEach((f, i) => fd.append(`extra_${i + 1}`, f));
     if (videoFile) fd.append("video", videoFile);
     const res = await fetch("/api/jobs", { method: "POST", body: fd });
     const data = await safeJson(res);
@@ -428,7 +435,7 @@ function renderInfo() {
   const warns = Object.values(meta.warnings || {}).flat();
   const used = meta.views.filter((v) => v.used !== false);
   const prof = meta.views.filter((v) => v.nose_mm !== undefined)
-    .map((v) => `${v.name === "right90" ? "sağ" : "sol"} profil${v.source === "video" ? " (videodan)" : ""} ${fmt(v.nose_mm, 2)} mm`);
+    .map((v) => `${v.name.startsWith("right") ? "sağ" : "sol"} profil${v.source === "video" ? " (videodan)" : ""} ${fmt(v.nose_mm, 2)} mm`);
   $("#info").innerHTML = `Yüklemeden modele: <b>${fmt(totalSec)} sn</b> (sunucu ${fmt(t.total)} sn)<br>
     Kullanılan: ${used.filter((v) => v.source !== "video").length} fotoğraf${
       used.some((v) => v.source === "video") ? ` + ${used.filter((v) => v.source === "video").length} video karesi` : ""} · Doku kapsaması: %${Math.round(meta.texture_coverage * 100)}<br>
@@ -499,6 +506,7 @@ function resetUploads() {
   for (const k of Object.keys(yaws)) delete yaws[k];
   for (const k of Object.keys(previews)) { URL.revokeObjectURL(previews[k]); delete previews[k]; }
   videoFile = null;
+  extraFiles = [];
   $("#bulk-msg").textContent = "";
   document.querySelectorAll(".slot").forEach((el) => {
     const s = SLOTS.find((x) => x.id === el._id);

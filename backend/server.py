@@ -99,6 +99,8 @@ async def _read_job_files(request: Request) -> dict:
     for k, v in form.items():
         if hasattr(v, "read") and k in pipeline.REQUIRED + pipeline.OPTIONAL:
             files[k] = await _read_capped(v, MAX_IMAGE_BYTES)
+        elif hasattr(v, "read") and k.startswith("extra_") and len(k) <= 12                 and sum(x.startswith("extra_") for x in files) < pipeline.MAX_EXTRA_VIEWS:
+            files[k] = await _read_capped(v, MAX_IMAGE_BYTES)  # fazladan fotoğraf: destekleyici görünüm
         elif hasattr(v, "read") and k == "video":
             files[k] = await _read_capped(v, MAX_VIDEO_BYTES)
             from .video import looks_like_video

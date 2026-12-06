@@ -113,6 +113,10 @@ SIL_ITERS = (6, 30)  # silüet aşaması: (eşleşme turu, tur başına adım)
 
 # ifade: nötr fotoğraf; 30 bileşen/zayıf önsel ifadenin burun şeklini üstlenmesine izin veriyordu
 EXPR_REG = 1e-2
+SHAPE_REG = 2e-4  # yüz noktası aşaması şekil önseli
+# silüet aşaması şekil önseli. 2e-4 yüzleri ortalamaya çekiyordu (|şekil| 1,2-2,2; herkeste benzer çene/ağız):
+# dudak/çene profil hattını ayrıca profile_carve (region="lower") oturtur
+SHAPE_REG_SIL = 2e-5
 N_EXPR_FIT = 10
 
 
@@ -205,7 +209,7 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
             total = total + (lw_views[i] * view_mul[i] * e).mean()
             if use_contour:
                 total = total + 0.5 * _contour_loss(flame, verts, i, R, project, views[i]["_oval"], scales[i])
-        reg = 2e-4 * shape.pow(2).sum() + EXPR_REG * expr.pow(2).sum() + 0.5 * jaw.pow(2).sum()
+        reg = SHAPE_REG * shape.pow(2).sum() + EXPR_REG * expr.pow(2).sum() + 0.5 * jaw.pow(2).sum()
         return total / nv + reg
 
     t_fit = time.time()
@@ -328,7 +332,8 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
 
 
 SIL_RASTER_SIDE = 640
-SIL_FACE_WEIGHT = 0.5  # burun dışı (yanak/çene) silüet ağırlığı
+SIL_FACE_WEIGHT = 1.0  # burun dışı (yanak/çene/dudak) silüet ağırlığı (1.5 profil kamerasını yüze çekip burnu bozuyordu)
+SIL_NOSE_WEIGHT = 7.0  # burun silüet ağırlığı (halkada yüz ağırlığına iner); yüzle oranı ~5:1 korunur
 NOSE_RING_MM = 10.0  # 15 sentetikte +0.02 mm
 SIL_DELTA_LR = 8e-4  # burun ofseti öğrenme hızı
 # serbest ofset düzenlemesi: (Laplace, bi-Laplace, büyüklük). Büyük şekil değişimi anatomik burun
@@ -566,7 +571,7 @@ def _sil_setup(flame):
     # silüet ağırlığı: burunda 3, 10 mm halkada (burun altı, üst dudak, yanak geçişi) yumuşakça
     # SIL_FACE_WEIGHT'e iner; burun altı girintisi de burun kadar önemli
     fw = np.where(nose_f, 1.0, wv[faces].max(1))
-    sil_w = (SIL_FACE_WEIGHT + (3.0 - SIL_FACE_WEIGHT) * fw).astype(np.float32)
+    sil_w = (SIL_FACE_WEIGHT + (SIL_NOSE_WEIGHT - SIL_FACE_WEIGHT) * fw).astype(np.float32)
     # Profil varken burun ucu ve kolumelladaki keskin alt dönüş için Laplace sertliğini lokal yumuşat
     Rt_t, T_t = vt[V_NOSE_ROOT], vt[V_NOSE_TIP]
     ax_t = T_t - Rt_t
@@ -890,7 +895,7 @@ def _silhouette_stage(flame, cam_info, nv, sil_targets, shape, expr, jaw_vec, rv
                     q, _ = proj_s(P, i)
                     cw = PROFILE_WEIGHT if cam_info[i].get("profile") else 1.0
                     total = total + cw * (w * ((q - tg) / scales[i]).pow(2).sum(1)).mean()
-            reg = 2e-4 * shape.pow(2).sum() + EXPR_REG * expr.pow(2).sum()
+            reg = SHAPE_REG_SIL * shape.pow(2).sum() + EXPR_REG * expr.pow(2).sum()
             Df = D - (coef[:, None, None] * B).sum(0) if len(b_names) else D  # serbest kısım düzenlenir
             LD = torch.sparse.mm(S["lap"], Df)
             LLD = torch.sparse.mm(S["lap"], LD)

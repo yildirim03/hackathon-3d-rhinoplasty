@@ -26,6 +26,9 @@ VIDEO_FAILED = "Video okunamadı; model fotoğraflarla üretildi."
 VIEW_PITCH_MAX = 15.0
 # profil fotoğraflarındaki burun dış hattına son ince oturtma: sırt kamburu / uç üstü çukuru (backend/profile_carve.py)
 PROFILE_CARVE = True
+# alt yüz (dudak/çene) profil hattı oturtması; ön fotoğrafın dudak/çene noktaları korunur
+LOWER_CARVE = True
+MP_LOWER_FACE = [0, 17, 37, 267, 39, 269, 61, 291, 84, 314, 181, 405, 152, 148, 377, 176, 400, 199, 175]
 # Model âdem elmasının biraz altından kesilir: çene ucunun (yüz maskesinin orta hattaki en alt noktası)
 # bu kadar altı. Âdem elması çenenin ~5-6 cm altında; FLAME boynu ~9,5 cm aşağı, köprücük kemiğine iniyordu.
 NECK_CUT_BELOW_CHIN = 0.055  # m; None: kesme
@@ -179,6 +182,62 @@ def _orient_video_profiles(files, views, from_video, log):
     log("video: çapraz fotoğraflar ters yön kuralıyla yüklenmiş, video profillerinin yuvaları değiştirildi")
 
 
+MAX_EXTRA_VIEWS = 6  # ek fotoğraf + video destek karesi üst sınırı (süre: her biri ~2-4 sn)
+
+
+def _slot_of(name: str) -> str:
+    """'right90_v' / 'right45_2' -> 'right90' / 'right45' (ek görünümün ait olduğu açı)."""
+    return name.split("_")[0]
+
+
+def _add_extra_views(files, from_video, views, images, names, prof_imgs, prof_names, prof_lmks, log):
+    """Zorunlu/isteğe bağlı yuvaların dışındaki görünümler: kullanıcının fazladan yüklediği fotoğraflar
+    ('extra_*', açısı otomatik bulunur) ve videonun destek kareleri ('<yuva>_v'). 45°/ön açılar yüz noktalı
+    görünüm, profiller profil görünümü olarak oturtmaya katılır; yuvadaki fotoğrafın yerine geçmezler."""
+    from .autopose import classify
+    from .landmarks import detect, load_image, quality
+
+    keys = sorted(k for k in files if k not in REQUIRED + OPTIONAL and k not in ("video", "video_name"))
+    count = {}
+    for k in keys[:MAX_EXTRA_VIEWS]:
+        try:
+            img = load_image(files[k])
+            lmk, M = detect(img)
+            if k.endswith("_v"):
+                pose = _slot_of(k)
+            else:
+                pose = classify(img, lmk, M)["pose"]
+            if pose is None:
+                log(f"ek görünüm {k}: açı bulunamadı, kullanılmadı")
+                continue
+            warns, info = quality(img, lmk, pose, M)
+            if info.get("blocked"):
+                log(f"ek görünüm {k}: burun/ağız önü kapalı, kullanılmadı")
+                continue
+            count[pose] = count.get(pose, 0) + 1
+            name = k if k.endswith("_v") else f"{pose}_{count[pose] + 1}"
+            if k.endswith("_v"):
+                from_video.add(name)
+            if pose in OPTIONAL:
+                if lmk is not None and abs(info.get("yaw", 0)) < PROFILE_MIN_YAW:
+                    log(f"ek görünüm {k}: profil değil (yaw {info.get('yaw')}), kullanılmadı")
+                    continue
+                prof_imgs.append(img)
+                prof_names.append(name)
+                prof_lmks.append(lmk)
+            elif lmk is not None:
+                views.append(dict(lmk=lmk, W=img.shape[1], H=img.shape[0], name=name, info=info))
+                images.append(img)
+                names.append(name)
+            else:
+                continue
+            log(f"ek görünüm {k} -> {name}")
+        except Exception as e:  # noqa: BLE001 - ek görünüm isteğe bağlı; bozuksa atlanır
+            log(f"ek görünüm {k} atlandı: {e}")
+    if len(keys) > MAX_EXTRA_VIEWS:
+        log(f"ek görünüm sınırı: {len(keys) - MAX_EXTRA_VIEWS} görünüm kullanılmadı")
+
+
 def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         use_silhouette=True, use_sam=True, debug=False, nose_checkpoint=None, use_learned_nose=True):
     """files: ad -> bayt. Döndürür: sonuç sözlüğü (meta.json içeriği)."""
@@ -225,9 +284,11 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     def skip_profile(name):
         if name in from_video:
             warnings.setdefault(VIDEO, []).append(
-                f"Videodaki {LABELS[name].lower()} karesi modele hizalanamadı, kullanılmadı.")
-        else:
+                f"Videodaki {LABELS.get(_slot_of(name), name).lower()} karesi modele hizalanamadı, kullanılmadı.")
+        elif name in OPTIONAL:
             warnings.setdefault(name, []).append(PROFILE_SKIPPED)
+        else:  # ek (destekleyici) fotoğraf: uyarı yerine günlük
+            log(f"ek görünüm {name} hizalanamadı, kullanılmadı")
 
     for name in REQUIRED + OPTIONAL:
         if name == OPTIONAL[0]:
@@ -268,6 +329,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         views.append(dict(lmk=lmk, W=img.shape[1], H=img.shape[0], name=name, info=info))
         images.append(img)
         names.append(name)
+    _add_extra_views(files, from_video, views, images, names, prof_imgs, prof_names, prof_lmks, log)
     segs = [segment(im) for im in images]
     prof_segs = [segment(im) for im in prof_imgs]
     timings["landmarks"] = time.time() - t_land
@@ -299,7 +361,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         rear_tg = rear_skin_outline(sg, o[0]) if o is not None else None
         p3d_uv = _profile_p3d_uv(img, sg, log, name) if pl is None and USE_P3D else None
         profiles.append(dict(name=name, W=img.shape[1], H=img.shape[0], targets=tg,
-                             rear_targets=rear_tg, pair=name.replace("90", "45"), img=img, seg=sg, fg=o, lmk=pl,
+                             rear_targets=rear_tg, pair=_slot_of(name).replace("90", "45"), img=img, seg=sg, fg=o, lmk=pl,
                              p3d_uv=p3d_uv))
     verts, cams, params, accepted = fit(views, sil_targets=sil, profiles=profiles, depth_maps=depth_maps, log=log)
     # profiller geometriye katılır ama dokuya katılmaz: kulak/yan yüz geometrisi fotoğraftan oturtulmadığı
@@ -338,6 +400,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
                 view["reproj_px"] = float(np.linalg.norm(cam.project(landmarks)[0] - expected, axis=1).mean())
         log(f"Eğitilmiş burun düzeltmesi: {nose_refinement}")
     profile_carve = None
+    lower_carve = None
     if PROFILE_CARVE and prof_cams:
         from .profile_carve import carve_profile_nose
 
@@ -359,6 +422,21 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
                 return float(np.mean(np.linalg.norm(px - tgt, axis=1) * z / cam.f * 1000))
         verts, profile_carve = carve_profile_nose(verts, flame, prof_t, guard, profile_match, log=log,
                                                   front_check=front_check)
+        if LOWER_CARVE:
+            front_low = None
+            if "front" in names:
+                fi = names.index("front")
+                sel_l = np.isin(flame.mp_indices, MP_LOWER_FACE)
+                tgt_l = views[fi]["lmk"][flame.mp_indices[sel_l], :2]
+
+                def front_low(V, cam=cams[fi]):
+                    """Ön fotoğraftaki dudak/çene noktalarına ortalama uzaklık (mm)."""
+                    with torch.no_grad():
+                        L = flame.landmarks(torch.as_tensor(V, dtype=torch.float32, device=flame.device)).cpu().numpy()
+                    px, z = cam.project(L[sel_l].astype(np.float64))
+                    return float(np.mean(np.linalg.norm(px - tgt_l, axis=1) * z / cam.f * 1000))
+            verts, lower_carve = carve_profile_nose(verts, flame, prof_t, guard, profile_match, log=log,
+                                                    front_check=front_low, region="lower")
     profile_fit = {}
     for pr in profiles:
         if pr["name"] not in accepted:
@@ -463,6 +541,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         meta["nose_refinement"] = nose_refinement
     if profile_carve is not None:
         meta["profile_carve"] = profile_carve
+    if lower_carve is not None:
+        meta["lower_carve"] = lower_carve
     if ear_fit is not None:
         meta["ear_fit"] = ear_fit
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
