@@ -36,13 +36,8 @@ Sonuçlar gerçek kafaya ölçekli olarak hizalandı. Detaysız çalıştırmada
 Sonuç: Ağ bu detayların %90'ını taşıyabiliyor, akış ise %15–23'ünü buluyor. Sınır ağda değil, veri ve oturtma
 tarafında: silüet burnun iç yüzeyini görmez, Pixel3DMM normallerinin ağırlığı düşük, düzgünleştirme küçük detayı bastırır.
 
-Çekince: sentetik fotoğraflar dokusuz ve tek ışıklı. Gerçek fotoğrafta Pixel3DMM'in daha çok ipucu bulması beklenir,
-bu yüzden akış sütunu gerçek fotoğraflar için alt sınır sayılmalı. Gerçek kisi5 profillerinde silüet farkı
-0.44–0.49 mm.
-
-Doğru yön: ağı sıklaştırmak değil, iç yüzeyi gören sinyali güçlendirmek. Seçenekler: Pixel3DMM normal ağırlığı,
-normallerin profil fotoğraflarında da kullanılması, gölgelendirme kaybı. Her değişiklik bu iki betikle ve kisi1–4
-üzerinde ölçülmeli.
+Çekince: bu fotoğraflar dokusuz ve tek ışıklı. Deney 3'te dokulu, gündelik ışıklı fotoğraflarla tekrarlandı,
+sonuç değişmedi. Gerçek kisi5 profillerinde silüet farkı 0.44–0.49 mm.
 
 ## Deney 3: Daha doğal fotoğraf ve daha yüksek Pixel3DMM ağırlığı yardımcı olur mu?
 
