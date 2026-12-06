@@ -12,7 +12,10 @@ import {
 } from "./skinAppearance.js";
 
 // FLAME çerçevesi: y yukarı, yüz +z'ye bakar, +x kişinin solu.
-const D = 0.78;
+// Telefon fotoğrafı yüze ~40-45 cm'den çekilir; görüntüleyici de aynı mesafeden baksın (78 cm + dar açı yüzü
+// fotoğraftakinden geniş ve basık gösteriyordu). Kadraj aynı kalsın diye görüş açısı buna göre.
+const D = 0.52;
+const FOV = 35;
 const deg = (a) => (a * Math.PI) / 180;
 export const VIEWS = [
   { id: "front", label: "Ön", dir: [0, 0, 1] },
@@ -35,7 +38,7 @@ export class Viewer {
     this.renderer.toneMappingExposure = 0.98;
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.PerspectiveCamera(24, 1, 0.01, 10);
+    this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 10);
     this.target = new THREE.Vector3(0, -0.005, 0.02);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.target.copy(this.target);
@@ -427,7 +430,7 @@ export class Viewer {
       w = Math.round(h * photoCam.W / photoCam.H);
       cam = this._photoCamera(photoCam, w, h);
     } else {
-      cam = new THREE.PerspectiveCamera(24, w / h, 0.01, 10);
+      cam = new THREE.PerspectiveCamera(FOV, w / h, 0.01, 10);
       cam.position.copy(this._viewDir(v).multiplyScalar(D).add(this.target));
       cam.up.copy(this.camera.up);
       cam.lookAt(this.target);

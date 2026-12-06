@@ -337,10 +337,14 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     hair_px = np.concatenate(hair_chunks) if hair_chunks else np.empty((0, 3), np.uint8)
     hair_palette = np.percentile(hair_px, [20, 42, 60], axis=0) if len(hair_px) > 1000 else None
     hair_color = hair_palette[1] if hair_palette is not None else None
+    # kulağı bu profile oturtulmuş görünümler (kulak dokusu da profilden alınabilir)
+    ear_views = set()
+    if ear_fit and ear_fit.get("applied"):
+        ear_views = {v["view"] for v in ear_fit.get("views", []) if "view" in v and v.get("ear") in ear_fit.get("ears", {})}
     tex_cams, tex_imgs = list(cams), list(images)
     tex_masks = [head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)]
     tex_hair = [s == SEG_HAIR for s in segs]
-    # hizalanmış profiller yalnız burun dokusuna katılır (kanat oluğu ve burun deliği netliği için)
+    # hizalanmış profiller burun dokusuna ve yana bakan yüzeye (yanak yanı, şakak, oturtulmuşsa kulak) katılır
     for pr in profiles:
         if pr["name"] in prof_cams:
             tex_cams.append(prof_cams[pr["name"]])
@@ -349,7 +353,9 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
             tex_hair.append(pr["seg"] == SEG_HAIR)
     tex, coverage = bake(verts, flame.faces, tex_cams, tex_imgs, uv, masks=tex_masks,
                          hair_color=hair_color, hair_palette=hair_palette, hair_masks=tex_hair,
-                         nose_only=[False] * len(cams) + [True] * (len(tex_cams) - len(cams)), log=log)
+                         nose_only=[False] * len(cams) + [True] * (len(tex_cams) - len(cams)),
+                         ear_ok=[False] * len(cams) + [pr["name"] in ear_views for pr in profiles if pr["name"] in prof_cams],
+                         log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
     if yaws["right45"] * yaws["left45"] > 0:

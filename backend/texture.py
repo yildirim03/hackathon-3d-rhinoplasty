@@ -22,6 +22,8 @@ VIS_FEATHER_REST = 3.0  # texel; sağ şerit adalarında yumuşatma (ortak diki�
 EAR_DARK_FRAC = 0.30
 PROFILE_NOSE_FULL = 0.35  # profilin burun ağırlığı bu değere ulaşınca o texelde profil baskın
 PROFILE_NOSE_DOM = 0.78   # profil baskınken ön/çapraz ağırlıklarının düşürülme oranı
+PROFILE_SIDE_EYE_MM = 30.0  # göz küresine bu uzaklığın içinde profil yan dokusu kullanılmaz (+10 mm geçiş)
+PROFILE_SIDE_NX = 0.55    # yüzey normalinin yana bakma eşiği: üstünde profil fotoğrafı yan yüz/kulak dokusuna katılır
 
 
 def _build_srgb_luts():
@@ -587,8 +589,10 @@ def _dilate_gutter(out, valid, iters=8):
 
 
 def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palette=None, hair_masks=None,
-         nose_only=None, log=print):
-    """nose_only: kamera başına bool; True olan (profil) görünümler yalnız burun dokusuna katılır."""
+         nose_only=None, ear_ok=None, log=print):
+    """nose_only: kamera başına bool; True olan (profil) görünümler burun dokusuna ve yana bakan yüzeye (yanak yanı,
+    şakak, kulak önü; 45° fotoğrafın çok yatık gördüğü yerler) katılır. ear_ok: kamera başına bool; kulağı o profile
+    oturtulmuşsa (ear_fit) kulak dokusu da o profilden alınır, değilse kulak profilden alınmaz (çift görüntü)."""
     A = verts[uv["vmap"]].astype(np.float32)
     af = uv["faces"]
     vn = vertex_normals(verts, faces)[uv["vmap"]].astype(np.float32)
@@ -617,8 +621,19 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     rest_vf_blur = cv2.GaussianBlur(vf[:, split_x:], (0, 0), VIS_FEATHER_REST)
 
     nose_only = list(nose_only) if nose_only is not None else [False] * len(cams)
+    ear_ok = list(ear_ok) if ear_ok is not None else [False] * len(cams)
     nose_w = reg["nose_w"]
     ear_tx = reg["ear_tx"]
+    # yana bakan yüzey (|normal x| büyük): profil fotoğrafı buraya dik bakar, 45° fotoğraf çok yatık
+    lat = np.clip((np.abs(N[:, 0]) - PROFILE_SIDE_NX) / 0.25, 0.0, 1.0)
+    side_w = (lat * lat * (3 - 2 * lat)).astype(np.float32)
+    # göz çevresi hariç: profil kamerası birkaç px kaymışsa göz köşesinde hayalet kapak çizgisi bırakıyordu (kisi2)
+    eye_p = P[reg["region"] == 2]
+    if len(eye_p):
+        from scipy.spatial import cKDTree
+        de = cKDTree(eye_p[::17]).query(P)[0] * 1000.0
+        g = np.clip((de - PROFILE_SIDE_EYE_MM) / 10.0, 0.0, 1.0)
+        side_w *= (g * g * (3 - 2 * g)).astype(np.float32)
     cols, vis_raw_list, hair_hit_list, vis_clean_list, cos_w_list = [], [], [], [], []
     for vi, (cam, img) in enumerate(zip(cams, images)):
         px, depth = cam.project(P)
@@ -658,7 +673,7 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         hair_hit_list.append(hair_hit)
         vc = vis_raw & ~(hair_hit & (reject_hair_w > 0.5))
         if nose_only[vi]:
-            vc &= (nose_w > 0.5)
+            vc &= (nose_w > 0.5) | (side_w > 0.5)
         vis_clean_list.append(vc)
         cols.append(col)
 
@@ -676,7 +691,8 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
     prof_idx = [i for i, p in enumerate(nose_only) if p]
     if prof_idx:
         for p in prof_idx:
-            ws[p] = (ws[p] * nose_w).astype(np.float32)
+            sw = side_w if ear_ok[p] else side_w * (~ear_tx)
+            ws[p] = (ws[p] * np.maximum(nose_w, sw)).astype(np.float32)
         dom = np.clip(np.max([ws[p] for p in prof_idx], 0) / PROFILE_NOSE_FULL, 0.0, 1.0)
         for vi in range(len(cams)):
             if not nose_only[vi]:
