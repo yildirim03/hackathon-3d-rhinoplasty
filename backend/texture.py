@@ -28,12 +28,18 @@ PROFILE_NOSE_FULL = 0.35  # profilin burun ağırlığı bu değere ulaşınca o
 NOSTRIL_DEPTH = (0.0025, 0.005)  # zarf derinliği (m): bu aralıkta 0 -> 1
 NOSTRIL_DARK = 0.03  # delik içi rengi = ten (doğrusal) x bu (neredeyse siyah)
 NOSTRIL_MAX = 0.97  # en derin noktada karışım oranı
+# kolumella orta şeridi karartılmaz: orta çizgiden bu aralıkta (m) karartma 0 -> 1. 2-4 mm kolumella yan
+# duvarlarını kısmen karartıp alt görünümde iki delik arasında koyu çizgi bırakıyordu (kisi4)
+COLUMELLA_KEEP = (0.0035, 0.0055)
+COLUMELLA_BAND = 0.0045  # bu genişliğe kadar kolumella alt yüz aydınlatmasına girer
 NOSTRIL_TOP = 0.012  # delik boşluğu uç seviyesinin bu kadar üstüne çıkar (önceki 2 mm, deliğin derin ortası açık kalıyordu)
 # Burun alt yüzü (aşağı bakan ten: kolumella altı, kanat altları) fotoğraflarda üstten ışıkla gölgede kalır;
 # bu gölge dokuya işlenince model kendi ışığıyla bir kez daha karartıp burun altında siyah bir şerit oluşuyordu.
 # Alt yüz parlaklığı burnun ışık alan teninin parlaklığına doğru kaldırılır (renk tonu korunur).
 UNDER_LIFT = 0.85  # 0: kapalı, 1: tam eşitle
 UNDER_GAIN_MAX = 2.5
+UNDER_FLOOR = 0.65  # alt yüz parlaklığının alt sınırı (ışık alan burun teninin oranı)
+UNDER_FLOOR_GAIN_MAX = 8.0
 UNDER_HUE = 0.8  # kaldırılan alt yüzde tonun ışık alan burun tenine çekilme oranı (0: eski davranış)
 PROFILE_NOSE_DOM = 0.78   # profil baskınken ön/çapraz ağırlıklarının düşürülme oranı
 PROFILE_SIDE_EYE_MM = 30.0  # göz küresine bu uzaklığın içinde profil yan dokusu kullanılmaz (+10 mm geçiş)
@@ -289,7 +295,7 @@ def _texel_regions(uv, F, B):
         hull_d[bi] = -(vt[bi] @ eq[:, :3].T + eq[:, 3]).max(1)
         # kolumella/subnasale orta şeridi önden tendir (delik değil): orta çizgiden 2–4 mm ve subnasale üstü
         nostril_v = (_smoothstep(*NOSTRIL_DEPTH, hull_d) * nose_v * (vt[:, 1] < T0[1] + NOSTRIL_TOP)
-                     * _smoothstep(0.002, 0.004, np.abs(vt[:, 0] - T0[0]))
+                     * _smoothstep(*COLUMELLA_KEEP, np.abs(vt[:, 0] - T0[0]))
                      * _smoothstep(vt[V_SUBNASALE, 1] - 0.0005, vt[V_SUBNASALE, 1] + 0.002, vt[:, 1])).astype(np.float32)
         # Yandan (profil / 60-90°) görünen delik duvarı karartılmaz: modelde kanat kenarı fotoğraftakinden biraz
         # yüksek kaldığında delik yandan görünüyor, siyah boyanınca burun ucunun altında siyah yarık oluşuyordu.
@@ -306,6 +312,10 @@ def _texel_regions(uv, F, B):
         under_v = (_smoothstep(0.2, 0.55, -nrm[:, 1]) * nose_ring * (vt[:, 1] < T0[1] + 0.004)
                    * (1.0 - np.clip(nostril_v * 1.5, 0.0, 1.0))).astype(np.float32)
         under_v = np.maximum(under_v, side_cav)
+        # kolumella şeridi (yan duvarları dahil) alt yüz sayılır: ön fotoğraf delik içi gölgesini buraya işliyor
+        colu = (nose_v * _smoothstep(COLUMELLA_BAND + 0.0015, COLUMELLA_BAND, np.abs(vt[:, 0] - T0[0]))
+                * (vt[:, 1] < T0[1] + 0.004) * (vt[:, 1] > vt[V_SUBNASALE, 1] - 0.001)).astype(np.float32)
+        under_v = np.maximum(under_v, colu)
         for _ in range(2):
             under_v = 0.5 * under_v + 0.5 * (full_adj @ under_v) / np.maximum(full_deg, 1.0)
         # ışık alan burun teni (referans parlaklık): burun, öne/yukarı bakan, alt yüz değil
@@ -1042,6 +1052,10 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         gain = np.clip(ref / np.maximum(lum, 1e-4), 1.0, UNDER_GAIN_MAX)
         u = np.clip(uw, 0.0, 1.0) * UNDER_LIFT
         g = 1.0 + (gain - 1.0) * u
+        # Kolumella yan duvarlarına ön fotoğraftan delik içi gölgesi işleniyor (alt görünümde iki delik arası
+        # koyu leke). Alt yüz teni burun teninin UNDER_FLOOR katından koyu kalmaz; delik içi aşağıda ayrıca karartılır.
+        floor = np.minimum(UNDER_FLOOR * ref / np.maximum(lum, 1e-4), UNDER_FLOOR_GAIN_MAX)
+        g = np.maximum(g, 1.0 + (floor - 1.0) * u)
         cur = out[valid]
         lifted = cur * g[:, None]
         # Gölgedeki ten fotoğrafta kırmızıya kayık; yalnız çarpmak bu tonu büyütüp burun deliği çevresinde
