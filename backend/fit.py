@@ -9,6 +9,7 @@ import torch
 from .depth_cue import extract_oblique_nose_contour
 from .raster import model_silhouette
 from .head_contour import refine_head
+from .chin_fit import CHIN_FIT, fit_chin
 from .nose_fit import refine_nose
 from .config import V_NOSE_ROOT, V_NOSE_TIP, V_SUBNASALE
 from .flame import FLAME, load_masks, rodrigues
@@ -173,6 +174,7 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
         lw_over_views.append(torch.tensor(np.where(front_boost > 1.0, front_boost, lw_over_base), device=dev))
 
     nv = len(views)
+    params_extra = {}
     shape = torch.zeros(n_shape, device=dev, requires_grad=True)
     expr = torch.zeros(n_expr, device=dev, requires_grad=True)
     jaw_open = torch.zeros(1, device=dev, requires_grad=True)  # yalnız açılma ekseni
@@ -302,6 +304,10 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
                 " / ".join(f"{value:.2f}" for value in adjustment))
             if stages is not None:
                 stages["contour"] = verts.copy()
+            if CHIN_FIT:
+                verts, chin_info = fit_chin(verts, flame.v_template.cpu().numpy(), flame.faces, load_masks(),
+                                            [(c, t, i >= nv) for i, (c, t) in enumerate(zip(cams, sil_targets))], log=log)
+                params_extra["chin"] = chin_info
             proposal = verts if not NOSE_REFINE or (NOSE_PROFILE_ONLY and accepted) else refine_nose(verts, flame, cams[:nv], views, MP_NOSE, sil_targets[:nv],
                                    MP_NOSE_OBLIQUE_DROP if OBLIQUE_NOSE_SCALE < 1 else (), OBLIQUE_YAW)
             # Preserve previously accepted profile contours.
@@ -317,7 +323,7 @@ def fit(views, n_shape=120, n_expr=None, iters=(80, 350), sil_targets=None, sil_
             p, _ = cam.project(L)
             views[i]["reproj_px"] = float(np.linalg.norm(p - targets[i].cpu().numpy(), axis=1).mean())
     params = dict(shape=shape.detach().cpu().numpy().tolist(), expr=expr.detach().cpu().numpy().tolist(),
-                  jaw=jaw.detach().cpu().numpy().tolist())
+                  jaw=jaw.detach().cpu().numpy().tolist(), **params_extra)
     return verts, cams, params, accepted
 
 
