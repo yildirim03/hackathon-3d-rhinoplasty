@@ -108,7 +108,7 @@ def select_nose_correction(base, proposal, flame, masks, views, cameras, outline
     for name, target in outlines.items():
         if name not in cameras:
             continue
-        item = _outline_evidence(base, faces, nose, cameras[name], target, name.endswith("90"))
+        item = _outline_evidence(base, faces, nose, cameras[name], target, name.split("_")[0].endswith("90"))  # right90_v, left90_2 de profil
         if item is not None:
             evidence.append(item)
     if not evidence and not allow_coronal_prior:

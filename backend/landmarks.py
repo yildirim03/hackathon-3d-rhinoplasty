@@ -1,7 +1,6 @@
 """Fotoğraf yükleme, MediaPipe yüz noktaları ve kalite kontrolü."""
 import io
 import threading
-import math
 
 import cv2
 import numpy as np
@@ -14,6 +13,8 @@ MAX_SIDE = 2048
 # 50–61° çıkıyor (ör. -50.1°), çaprazlar 30–40°. 55 sınırı gerçek profilleri çapraz sayıp reddediyordu.
 PROFILE_MIN_YAW = 45
 _landmarker = None
+# FaceLandmarker iş parçacığı güvenli değil: /api/check ile arka plandaki pipeline.run aynı anda çağırabiliyor
+_lm_lock = threading.Lock()
 
 
 def _get_landmarker():
@@ -122,7 +123,8 @@ def detect(img: np.ndarray):
     import mediapipe as mp
 
     H, W = img.shape[:2]
-    res = _get_landmarker().detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img)))
+    with _lm_lock:
+        res = _get_landmarker().detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img)))
     _tls.blend = ({c.category_name: float(c.score) for c in res.face_blendshapes[0]}
                   if getattr(res, "face_blendshapes", None) else None)
     if not res.face_landmarks:

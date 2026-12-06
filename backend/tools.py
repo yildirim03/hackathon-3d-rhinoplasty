@@ -64,7 +64,77 @@ def _kemer_center(t, h, mid_m):
     return c, half, t_sup
 
 
-def build_tools(verts: np.ndarray, mp_lmk3d: dict):
+PROFILE_KP_MAX_MM = 9.0  # profilden bulunan nokta sabit FLAME köşesinden bundan uzaksa köşe kullanılır
+
+
+def _midline_profile(P, faces, x_mid):
+    """Orta hat (x = x_mid) kesitinin ön yüzü: 0,5 mm'lik y dilimlerinde en öndeki z. (y, z) dizileri, mm."""
+    a = P[faces] - np.array([x_mid, 0.0, 0.0])
+    sx = a[:, :, 0] <= 0  # tam x_mid üzerindeki köşe (ör. uç köşesinin kendisi) de kenar kesişimine girer
+    pts = []
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        m = sx[:, i] != sx[:, j]
+        u = a[m, i, 0] / (a[m, i, 0] - a[m, j, 0])
+        pts.append(a[m, i] + u[:, None] * (a[m, j] - a[m, i]))
+    q = np.concatenate(pts)
+    if len(q) < 20:
+        return None
+    yb = np.round(q[:, 1] * 2.0) / 2.0
+    order = np.lexsort((-q[:, 2], yb))
+    yb, ys, zs = yb[order], q[order, 1], q[order, 2]
+    first = np.r_[True, yb[1:] != yb[:-1]]
+    # dilimin en öndeki kesişiminin gerçek y'si (dilim merkezi değil: noktalar 0,5 mm'ye yuvarlanmasın)
+    return ys[first], zs[first]
+
+
+def profile_keypoints(verts: np.ndarray, faces: np.ndarray = None):
+    """Kişinin kendi orta hat profilinden glabella, nasion (kök çukuru), pronasale (uç) ve subnazal; mm.
+
+    Sabit FLAME köşeleri (V_NOSE_ROOT/TIP/SUBNASALE) şablon yüzünde doğru yerdedir; oturtma, öğrenilmiş burun ve
+    profil oymaları burnu ve kökü kaydırınca (laz: uç ~6 mm aşağı) kök/uç noktası, kemer ve uç üstü araçlarının
+    0-1 ekseni ve ölçüm çizgileri kişinin burnundan kayıyordu."""
+    P = verts * 1000.0
+    Rt0, T0, S0 = P[V_NOSE_ROOT], P[V_NOSE_TIP], P[V_SUBNASALE]
+    out = dict(nasion=Rt0, tip=T0, subnasale=S0, glabella=P[V_GLABELLA])
+    prof = _midline_profile(P, faces, float(T0[0])) if faces is not None else None
+    if prof is None:
+        return out
+    y, z = prof
+    out["profile"] = prof
+
+    def arg(fn, lo, hi):
+        # yalnız pencerenin içinde kalan uç değer (kenara düşerse gerçek çukur/tepe yok: FLAME köşesi kalır)
+        m = (y >= lo) & (y <= hi)
+        if m.sum() < 3:
+            return None
+        i = np.flatnonzero(m)[fn(z[m])]
+        if min(y[i] - lo, hi - y[i]) < 1.0:
+            return None
+        return np.array([T0[0], y[i], z[i]])
+
+    found = {}
+    tip = arg(np.argmax, T0[1] - 12.0, T0[1] + 10.0)
+    if tip is not None:
+        found["tip"] = tip
+        glab = arg(np.argmax, Rt0[1] + 4.0, Rt0[1] + 30.0)
+        if glab is not None:
+            found["glabella"] = glab
+        nas = arg(np.argmin, tip[1] + 12.0, (glab[1] if glab is not None else Rt0[1] + 20.0) - 3.0)
+        if nas is not None:
+            found["nasion"] = nas
+        # subnazal: uç ile üst dudak arasındaki en derin nokta (kolumella altı dudakla birleşim)
+        lip = arg(np.argmax, S0[1] - 22.0, S0[1] - 4.0)
+        if lip is not None:
+            sub = arg(np.argmin, lip[1] + 1.0, tip[1] - 4.0)
+            if sub is not None:
+                found["subnasale"] = sub
+    for k, v in found.items():
+        if np.linalg.norm(v - out[k]) <= PROFILE_KP_MAX_MM:
+            out[k] = v
+    return out
+
+
+def build_tools(verts: np.ndarray, mp_lmk3d: dict, faces: np.ndarray = None):
     """verts: (V,3) metre. mp_lmk3d: MediaPipe indeksi -> 3B konum (FLAME çerçevesi, m)."""
     P = verts * 1000.0  # mm
     masks = load_masks()
@@ -80,7 +150,9 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     ramp_len = float(np.clip(0.75 * d_in[V_NOSE_TIP], 8.0, 16.0))
     b_base = np.where(is_nose, smoothstep(0.0, ramp_len, d_in), 0.0)
 
-    T, Rt, S, Col = P[V_NOSE_TIP], P[V_NOSE_ROOT], P[V_SUBNASALE], P[V_COLUMELLA]
+    # kök, uç, subnazal kişinin kendi orta hat profilinden (sabit FLAME köşeleri oturtmadan sonra kayabiliyor)
+    pk = profile_keypoints(verts, faces)
+    T, Rt, S, Col = pk["tip"], pk["nasion"], pk["subnasale"], P[V_COLUMELLA]
     axis = T - Rt
     L = max(float(np.linalg.norm(axis)), 1e-6)
     t = ((P - Rt) @ axis) / (L * L)  # 0 kök, 1 uç
@@ -249,12 +321,19 @@ def build_tools(verts: np.ndarray, mp_lmk3d: dict):
     # referans görünüm profil: çukur sırt çizgisinde, 45°den bakınca 2 mm'lik değişim neredeyse görünmüyor
     add("uc_ustu", "Uç üstü çukurluğu", "mm", -2, 2, "profil", "translate", w, level="ek", dir=(-nd).tolist())
 
+    # rhinion (kemik-kıkırdak birleşimi): kemer merkezinde orta hat profili üzerinde. MediaPipe 195 bazı kişilerde
+    # uç üstüne düşüyor, alın-burun açısı ölçümü kayıyordu.
     rhinion = np.asarray(mp_lmk3d[195]) if 195 in mp_lmk3d else (Rt + T) / 2000.0
+    if "profile" in pk:
+        py, pz = pk["profile"]
+        yr = Rt[1] + float(np.clip(t_kemer, 0.3, 0.5)) * (T[1] - Rt[1])
+        if py.min() <= yr <= py.max():
+            rhinion = np.array([0.5 * (Rt[0] + T[0]), yr, float(np.interp(yr, py, pz))]) / 1000.0
     keypoints = dict(
         tip=(T / 1000).tolist(),
         root=(Rt / 1000).tolist(),
         nasion=(Rt / 1000).tolist(),
-        glabella=(P[V_GLABELLA] / 1000).tolist(),
+        glabella=(pk["glabella"] / 1000).tolist(),
         rhinion=rhinion.tolist(),
         columella=(Col / 1000).tolist(),
         subnasale=(S / 1000).tolist(),

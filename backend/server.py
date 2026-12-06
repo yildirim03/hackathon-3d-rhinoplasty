@@ -61,18 +61,27 @@ app = FastAPI(title="Burun Simülasyonu", lifespan=lifespan)
 async def check(kind: str, file: UploadFile = File(...)):
     """kind=auto: fotoğrafın açısı otomatik bulunur (info.pose), uyarılar o açıya göre verilir."""
     data = await _read_capped(file, MAX_IMAGE_BYTES)
-    try:
+
+    def work():
+        # CPU yoğun: olay döngüsünü bloklamasın (toplu yüklemede iş durumu/statik yanıtlar bekliyordu)
         if kind == "auto":
             from .autopose import classify
-            from .landmarks import detect, load_image, quality
+            from .landmarks import detect, last_blendshapes, load_image, quality
 
             img = load_image(data)
             lmk, M = detect(img)
+            blend = last_blendshapes()  # aynı iş parçacığında, bu fotoğrafın ifade katsayıları
             pose = classify(img, lmk, M)
-            warns, info = quality(img, lmk, pose["pose"] or "front", M)
+            warns, info = quality(img, lmk, pose["pose"] or "front", M, blend=blend)
             info.update(pose=pose["pose"], by=pose["by"])
-        else:
-            img, lmk, warns, info = analyze(data, kind)
+            return lmk, warns, info
+        _, lmk, warns, info = analyze(data, kind)
+        return lmk, warns, info
+
+    try:
+        from starlette.concurrency import run_in_threadpool
+
+        lmk, warns, info = await run_in_threadpool(work)
     except Exception:
         return {"ok": False, "warnings": ["Fotoğraf açılamadı. JPG ya da PNG yükleyin."]}
     return {"ok": lmk is not None or info.get("pose") in ("right90", "left90"), "warnings": warns, "info": info,

@@ -28,6 +28,7 @@ VIEW_PITCH_MAX = 15.0
 PROFILE_CARVE = True
 # alt yüz (dudak/çene) profil hattı oturtması; ön fotoğrafın dudak/çene noktaları korunur
 LOWER_CARVE = True
+NOSE_SMOOTH = True  # oymalardan sonra burun yüzeyindeki köşe köşe yumruları yumuşat (profil korumalı)
 MP_LOWER_FACE = [0, 17, 37, 267, 39, 269, 61, 291, 84, 314, 181, 405, 152, 148, 377, 176, 400, 199, 175]
 # Model âdem elmasının biraz altından kesilir: çene ucunun (yüz maskesinin orta hattaki en alt noktası)
 # bu kadar altı. Âdem elması çenenin ~5-6 cm altında; FLAME boynu ~9,5 cm aşağı, köprücük kemiğine iniyordu.
@@ -45,7 +46,30 @@ def _neck_cut_y(verts):
     return float(P[mid, 1].min() - NECK_CUT_BELOW_CHIN)
 
 
-EAR_FIT = True  # kulağı profil fotoğraflarındaki kulak kenarına oturt (backend/ear_fit.py)
+# Kulak herkeste şablon FLAME kulağı: profil kulağına ölçek+kaydırma oturtması (backend/ear_fit.py) kulak kökünde
+# kafa derisinden taşan ince kanat bırakabiliyordu (ahmet: kulak üstünde yay); kulak dokusu da artık fotoğraftan değil.
+EAR_FIT = False
+# Şablon kulak görüntüleyicide genelde geride duruyor (kullanıcı geri bildirimi): kulak ileri (+z) kaydırılır,
+# kulak çevresindeki kafa derisi EAR_SHIFT_FALL_MM içinde yumuşakça eşlik eder (yırtık/basamak olmaz).
+EAR_SHIFT_MM = 2.5
+EAR_SHIFT_FALL_MM = 14.0
+
+
+def _shift_ears(verts, mm=EAR_SHIFT_MM, fall=EAR_SHIFT_FALL_MM):
+    from scipy.spatial import cKDTree
+
+    from .flame import load_masks
+
+    m = load_masks()
+    ear = np.zeros(len(verts), bool)
+    ear[m["left_ear"]] = True
+    ear[m["right_ear"]] = True
+    d = cKDTree(verts[ear] * 1000.0).query(verts * 1000.0)[0]
+    u = np.clip(1.0 - d / fall, 0.0, 1.0)
+    w = np.where(ear, 1.0, u * u * (3 - 2 * u))
+    out = verts.copy()
+    out[:, 2] += (w * mm / 1000.0).astype(verts.dtype)
+    return out
 
 
 def _photo_pitch(cams) -> float:
@@ -401,25 +425,26 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         log(f"Eğitilmiş burun düzeltmesi: {nose_refinement}")
     profile_carve = None
     lower_carve = None
+    nose_smooth = None
+    prof_t = [(pr["name"], prof_cams[pr["name"]], pr["targets"]) for pr in profiles if pr["name"] in prof_cams]
+    front_check = None
+    if "front" in names:
+        from .fit import MP_NOSE
+
+        fi = names.index("front")
+        sel = np.isin(flame.mp_indices, list(MP_NOSE))
+        tgt = views[fi]["lmk"][flame.mp_indices[sel], :2]
+
+        def front_check(V, cam=cams[fi]):
+            """Ön fotoğraftaki burun noktalarına ortalama uzaklık (mm)."""
+            with torch.no_grad():
+                L = flame.landmarks(torch.as_tensor(V, dtype=torch.float32, device=flame.device)).cpu().numpy()
+            px, z = cam.project(L[sel].astype(np.float64))
+            return float(np.mean(np.linalg.norm(px - tgt, axis=1) * z / cam.f * 1000))
     if PROFILE_CARVE and prof_cams:
         from .profile_carve import carve_profile_nose
 
-        prof_t = [(pr["name"], prof_cams[pr["name"]], pr["targets"]) for pr in profiles if pr["name"] in prof_cams]
         guard = list(zip(names, cams, sil)) if sil is not None else []
-        front_check = None
-        if "front" in names:
-            from .fit import MP_NOSE
-
-            fi = names.index("front")
-            sel = np.isin(flame.mp_indices, list(MP_NOSE))
-            tgt = views[fi]["lmk"][flame.mp_indices[sel], :2]
-
-            def front_check(V, cam=cams[fi]):
-                """Ön fotoğraftaki burun noktalarına ortalama uzaklık (mm)."""
-                with torch.no_grad():
-                    L = flame.landmarks(torch.as_tensor(V, dtype=torch.float32, device=flame.device)).cpu().numpy()
-                px, z = cam.project(L[sel].astype(np.float64))
-                return float(np.mean(np.linalg.norm(px - tgt, axis=1) * z / cam.f * 1000))
         verts, profile_carve = carve_profile_nose(verts, flame, prof_t, guard, profile_match, log=log,
                                                   front_check=front_check)
         if LOWER_CARVE:
@@ -437,6 +462,12 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
                     return float(np.mean(np.linalg.norm(px - tgt_l, axis=1) * z / cam.f * 1000))
             verts, lower_carve = carve_profile_nose(verts, flame, prof_t, guard, profile_match, log=log,
                                                     front_check=front_low, region="lower")
+    # yumuşatma profilsiz (yalnız ön + çapraz) yüklemede de çalışır: yumruları yapan serbest ofsetler ve öğrenilmiş
+    # burun orada da var; profil yoksa yalnız ön fotoğraf burun noktaları korunur
+    if NOSE_SMOOTH and use_silhouette:
+        from .profile_carve import smooth_nose
+
+        verts, nose_smooth = smooth_nose(verts, flame, prof_t, profile_match, log=log, front_check=front_check)
     profile_fit = {}
     for pr in profiles:
         if pr["name"] not in accepted:
@@ -458,6 +489,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
                                       check_cams=dict(zip(names, cams)), check_segs=dict(zip(names, segs)))
         except Exception as e:  # kulak oturtması isteğe bağlı: hata modeli bozmasın
             log(f"kulak oturtması atlandı: {e}")
+    if EAR_SHIFT_MM:
+        verts = _shift_ears(verts)
     timings["fit"] = time.time() - t
     if debug:
         pn = [p["name"] for p in profiles if p["name"] in prof_cams]
@@ -481,10 +514,6 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     hair_px = np.concatenate(hair_chunks) if hair_chunks else np.empty((0, 3), np.uint8)
     hair_palette = np.percentile(hair_px, [20, 42, 60], axis=0) if len(hair_px) > 1000 else None
     hair_color = hair_palette[1] if hair_palette is not None else None
-    # kulağı bu profile oturtulmuş görünümler (kulak dokusu da profilden alınabilir)
-    ear_views = set()
-    if ear_fit and ear_fit.get("applied"):
-        ear_views = {v["view"] for v in ear_fit.get("views", []) if "view" in v and v.get("ear") in ear_fit.get("ears", {})}
     tex_cams, tex_imgs = list(cams), list(images)
     tex_masks = [head_mask(s, fg=o and o[0]) for s, o in zip(segs, fgs)]
     tex_hair = [s == SEG_HAIR for s in segs]
@@ -498,7 +527,6 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     tex, coverage = bake(verts, flame.faces, tex_cams, tex_imgs, uv, masks=tex_masks,
                          hair_color=hair_color, hair_palette=hair_palette, hair_masks=tex_hair,
                          nose_only=[False] * len(cams) + [True] * (len(tex_cams) - len(cams)),
-                         ear_ok=[False] * len(cams) + [pr["name"] in ear_views for pr in profiles if pr["name"] in prof_cams],
                          log=log)
     timings["texture"] = time.time() - t
     yaws = {v["name"]: v["info"].get("yaw", 0) for v in views}
@@ -513,7 +541,7 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
     with torch.no_grad():
         L = flame.landmarks(torch.tensor(verts, device=flame.device)).cpu().numpy()
     mp3d = {int(i): L[k] for k, i in enumerate(flame.mp_indices)}
-    tools, keypoints = build_tools(verts, mp3d)
+    tools, keypoints = build_tools(verts, mp3d, flame.faces)
     glb = export_glb(verts, uv, tex, cut_y=_neck_cut_y(verts))
     (out / "model.glb").write_bytes(glb)
     timings["export"] = time.time() - t
@@ -543,6 +571,8 @@ def run(files: dict, progress=lambda stage, frac: None, run_id=None, log=print,
         meta["profile_carve"] = profile_carve
     if lower_carve is not None:
         meta["lower_carve"] = lower_carve
+    if nose_smooth is not None:
+        meta["nose_smooth"] = nose_smooth
     if ear_fit is not None:
         meta["ear_fit"] = ear_fit
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")

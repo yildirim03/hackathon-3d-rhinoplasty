@@ -196,7 +196,14 @@ async function bulkAdd(list) {
   for (const s of SLOTS) if (best[s.id]) setFile(s, slotEl[s.id], best[s.id].file);
   // yuvaya girmeyen ama açısı bulunan fotoğraflar atılmaz: destekleyici ek görünüm olarak gönderilir
   const chosen = new Set(Object.values(best).map((b) => b.file));
-  for (const r of results) if (r.pose && !chosen.has(r.file) && extraFiles.length < MAX_EXTRA) extraFiles.push(r.file);
+  // aynı dosya ikinci sürüklemede ya da yuvadakiyle tekrar ek olarak gönderilmesin (ad+boyut+tarih ile)
+  const fkey = (f) => `${f.name}|${f.size}|${f.lastModified}`;
+  const known = new Set([...extraFiles, ...Object.values(files).filter(Boolean)].map(fkey));
+  for (const r of results) {
+    if (!r.pose || chosen.has(r.file) || known.has(fkey(r.file)) || extraFiles.length >= MAX_EXTRA) continue;
+    extraFiles.push(r.file);
+    known.add(fkey(r.file));
+  }
   if (best.right90 || best.left90) document.querySelector("details.optional").open = true;
   const placed = Object.keys(best).length;
   const skipped = results.length - Object.values(best).length - results.filter((r) => extraFiles.includes(r.file)).length;
@@ -267,7 +274,9 @@ $("#btn-build").addEventListener("click", async () => {
   try {
     const fd = new FormData();
     for (const [k, f] of Object.entries(files)) fd.append(k, f);
-    extraFiles.forEach((f, i) => fd.append(`extra_${i + 1}`, f));
+    // yuvaya sonradan konmuş dosya ek olarak ikinci kez gitmesin
+    const inSlot = new Set(Object.values(files).filter(Boolean));
+    extraFiles.filter((f) => !inSlot.has(f)).forEach((f, i) => fd.append(`extra_${i + 1}`, f));
     if (videoFile) fd.append("video", videoFile);
     const res = await fetch("/api/jobs", { method: "POST", body: fd });
     const data = await safeJson(res);

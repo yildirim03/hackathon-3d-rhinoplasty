@@ -241,3 +241,63 @@ def carve_profile_nose(verts, flame, prof, guard, profile_match, log=print, fron
     summary["applied"] = True
     log(f"{title} (ort. mm, önce -> sonra): {summary}")
     return V.astype(verts.dtype), summary
+
+
+# Burun yüzeyi yumuşatma: serbest ofsetler, öğrenilmiş düzeltme ve oymalar FLAME'in seyrek burun ağında
+# köşe köşe yumru bırakabiliyor (abla2 alttan bakınca tırtıklı). Şablondan fark (ofset) alanı bi-Laplace ile
+# yumuşatılır; şablonun kendi yapısı (kanat oluğu, burun delikleri) korunur. Profil/ön uyumu bozulursa
+# daha zayıf denenir, o da olmazsa uygulanmaz.
+NOSE_SMOOTH_ALPHAS = (2.0, 1.0, 0.5)
+NOSE_SMOOTH_RAMP_MM = 4.0  # burun maskesi kenarından içeri bu mesafede tam etki (yanakla dikiş olmasın)
+NOSE_SMOOTH_WORSE_MM = 0.05  # her profilde izin verilen kötüleşme
+NOSE_SMOOTH_FRONT_MM = 0.15
+
+
+def smooth_nose(verts, flame, prof, profile_match, log=print, front_check=None):
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as spl
+
+    faces = np.asarray(flame.faces)
+    V0 = verts.astype(np.float64)
+    T = flame.v_template.detach().cpu().numpy().astype(np.float64)
+    n = len(V0)
+    e = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    Adj = sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (n, n)).tocsr()
+    Adj.data[:] = 1.0
+    L = sp.eye(n) - sp.diags(1.0 / np.asarray(Adj.sum(1)).ravel()) @ Adj
+    nose = np.zeros(n, bool)
+    nose[load_masks()["nose"]] = True
+    P = V0 * 1000.0
+    b = np.where(nose, _ss(0.0, NOSE_SMOOTH_RAMP_MM, cKDTree(P[~nose]).query(P)[0]), 0.0)
+    D = V0 - T
+    wfix = 1.0 + 1e4 * (1.0 - b)
+    LL = (L.T @ L).tocsc()
+
+    def errs(V):
+        out = {}
+        for name, cam, tg in prof:
+            m = profile_match(V, cam, tg) if tg is not None else None
+            if m is not None:
+                out[name] = m[1]
+        return out
+
+    e0 = errs(V0)
+    f0 = front_check(V0) if front_check is not None else None
+    summary = dict(before={k: round(v, 2) for k, v in e0.items()})
+    for alpha in NOSE_SMOOTH_ALPHAS:
+        lu = spl.splu((sp.diags(wfix) + alpha * LL).tocsc())
+        Ds = np.stack([lu.solve(wfix * D[:, k]) for k in range(3)], 1)
+        V = T + D + b[:, None] * (Ds - D)
+        e1 = errs(V)
+        bad = [k for k in e0 if k in e1 and e1[k] > e0[k] + NOSE_SMOOTH_WORSE_MM]
+        f1 = front_check(V) if front_check is not None else None
+        if not bad and (f0 is None or f1 <= f0 + NOSE_SMOOTH_FRONT_MM):
+            summary.update(applied=True, alpha=alpha, after={k: round(v, 2) for k, v in e1.items()},
+                           max_mm=round(float(np.abs(V - V0).max() * 1000), 2),
+                           front_mm=None if f0 is None else (round(f0, 2), round(f1, 2)))
+            log(f"Burun yüzeyi yumuşatma: {summary}")
+            return V.astype(verts.dtype), summary
+    summary["applied"] = False
+    log(f"Burun yüzeyi yumuşatma uygulanmadı (profil uyumu bozuluyordu): {summary}")
+    return verts, summary

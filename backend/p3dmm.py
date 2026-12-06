@@ -11,7 +11,6 @@ available() False döner ve akış bu adım olmadan çalışır.
 import sys
 import time
 import types
-from pathlib import Path
 
 import cv2
 import numpy as np

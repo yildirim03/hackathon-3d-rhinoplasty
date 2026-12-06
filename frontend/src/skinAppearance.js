@@ -5,14 +5,19 @@ export const DEFAULT_SKIN_PRESET = "natural";
 export const SKIN_PRESET_ORDER = ["natural", "natural-nobump", "legacy"];
 
 const NATURAL_SCENE = {
-  toneMapping: THREE.NeutralToneMapping,
-  exposure: { dark: 0.98, light: 0.96 },
+  // Doğrusal ton eşleme: Neutral eşleme koyu kanallardan sabit pay düşüp (mavi en çok) teni doygun turuncuya
+  // çekiyordu. Doku fotoğrafın rengini taşıdığından ön yüzde doku rengi ~aynen çıkmalı (ahmet yanak: doku
+  // 209,141,115; Neutral 192,125,98; Linear 1.12 212,146,121).
+  toneMapping: THREE.LinearToneMapping,
+  exposure: { dark: 1.12, light: 1.12 },
   envBlur: 0.08,
   envIntensity: 0.22,
-  hemi: { sky: 0xfffaf5, ground: 0xd4b5a0, intensity: 0.86 },
-  key: { color: 0xfff6ec, intensity: 0.80, offset: [0.85, 0.42, 0.40] },
-  fill: { color: 0xf7f2ec, intensity: 0.38, offset: [0.72, -0.55, 0.12] },
-  rim: { color: 0xfff3e6, intensity: { dark: 0.28, light: 0.16 }, offset: [-0.82, -0.34, 0.40] },
+  // Işıklar nötr (beyaz): doku zaten fotoğrafın ten rengini taşıyor. Sıcak tonlu ışıklar (yer 0xd4b5a0,
+  // anahtar 0xfff6ec, parlaklık 0xf5d6c6) teni kırmızıya/turuncuya kaydırıyordu (ahmet: R 175 -> 192, G/B aynı).
+  hemi: { sky: 0xffffff, ground: 0xbababa, intensity: 0.86 },
+  key: { color: 0xffffff, intensity: 0.80, offset: [0.85, 0.42, 0.40] },
+  fill: { color: 0xffffff, intensity: 0.38, offset: [0.72, -0.55, 0.12] },
+  rim: { color: 0xffffff, intensity: { dark: 0.28, light: 0.16 }, offset: [-0.82, -0.34, 0.40] },
   material: {
     roughness: 0.70,
     roughnessWithMap: 1.0,
@@ -22,7 +27,7 @@ const NATURAL_SCENE = {
     clearcoatRoughness: 0.42,
     sheen: 0.12,
     sheenRoughness: 0.88,
-    sheenColor: 0xf5d6c6,
+    sheenColor: 0xe6e2e0,
   },
 };
 
