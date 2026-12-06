@@ -36,10 +36,43 @@ Sonuçlar gerçek kafaya ölçekli olarak hizalandı. Detaysız çalıştırmada
 Sonuç: Ağ bu detayların %90'ını taşıyabiliyor, akış ise %15–23'ünü buluyor. Sınır ağda değil, veri ve oturtma
 tarafında: silüet burnun iç yüzeyini görmez, Pixel3DMM normallerinin ağırlığı düşük, düzgünleştirme küçük detayı bastırır.
 
-Çekince: sentetik fotoğraflar dokusuz ve tek ışıklı. Gerçek fotoğrafta Pixel3DMM'in daha çok ipucu bulması beklenir,
-bu yüzden akış sütunu gerçek fotoğraflar için alt sınır sayılmalı. Gerçek kisi5 profillerinde silüet farkı
-0.44–0.49 mm.
+Çekince: bu fotoğraflar dokusuz ve tek ışıklı. Deney 3'te dokulu, gündelik ışıklı fotoğraflarla tekrarlandı,
+sonuç değişmedi. Gerçek kisi5 profillerinde silüet farkı 0.44–0.49 mm.
 
-Doğru yön: ağı sıklaştırmak değil, iç yüzeyi gören sinyali güçlendirmek. Seçenekler: Pixel3DMM normal ağırlığı,
-normallerin profil fotoğraflarında da kullanılması, gölgelendirme kaybı. Her değişiklik bu iki betikle ve kisi1–4
-üzerinde ölçülmeli.
+## Deney 3: Daha doğal fotoğraf ve daha yüksek Pixel3DMM ağırlığı yardımcı olur mu?
+
+Sentetik fotoğraflar kişinin gerçek cilt dokusuyla ve gündelik ışıkla (geniş ortam ışığı, odaya sabit pencere
+ışığı, dolgu ışığı, gri duvar, sensör gürültüsü) yeniden çizildi (`data_vs_mesh.py --texture --soft`).
+Akışın yakaladığı oran:
+
+| Ayar | Kanat oluğu | Uç çıkıntısı | Sarkık uç | Detaysız burun hatası |
+|---|---:|---:|---:|---:|
+| Gri, tek ışık (Deney 2) | %23 | %15 | %-22 | 0.76 mm |
+| Dokulu, gündelik ışık, P3D_NORMAL_W 0.15 | %1 | %16 | %6 | 1.05 mm |
+| Dokulu, gündelik ışık, P3D_NORMAL_W 0.6 | %0 | %18 | %8 | 0.89 mm |
+| Dokulu, gündelik ışık, P3D_NORMAL_W 1.5 | %3 | %15 | %6 | 1.11 mm |
+
+Ne doğal fotoğraf ne de normal ağırlığı akışın iç detayı yakalamasını belirgin artırmıyor.
+
+## Deney 4: Pixel3DMM oluğu görüyor mu? (`scripts/p3dmm_sees_detail.py`)
+
+Aynı dokulu kafanın oluklu ve oluksuz çiziminde, oluk bölgesindeki piksellerde (medyan) ölçüldü:
+
+| Oluk | Açı | Gerçek normal değişimi | Pixel3DMM'in gördüğü değişim | Pixel3DMM'in kendi hatası |
+|---|---:|---:|---:|---:|
+| 2 mm derin | 0° | 24.1° | 9.0° | 9.7° |
+| 2 mm derin | 40° | 21.1° | 4.9° | 7.5° |
+| 2 mm derin | 70° | 22.8° | 6.6° | 8.3° |
+| 4 mm derin | 0° | 41.1° | 14.4° | 9.6° |
+| 4 mm derin | 40° | 34.5° | 12.7° | 7.3° |
+
+Tam profilde (90°) MediaPipe yüz noktalarını bulamadığı için Pixel3DMM kırpması da yapılamıyor.
+
+Sonuç: Pixel3DMM, gerçek normal değişiminin yalnızca %25–37'sini görüyor ve bu değişim kendi hatasıyla aynı
+büyüklükte (sinyal ≈ gürültü). Ağırlığı artırmak sinyalle birlikte gürültüyü de büyütür. Normalleri profilde de
+kullanmak sonucu değiştirmez: 70°'de aynı tablo var, 90°'de ise çalıştırılamıyor. Bu yüzden kodda değişiklik
+yapılmadı (P3D_NORMAL_W = 0.15 kaldı).
+
+Burun iç detayının asıl sınırı, kullandığımız hazır ağın (Pixel3DMM) çözünürlüğü ve doğruluğu. Aşmak için gereken
+şeyler bu yarışmanın süresini aşar: daha ince normal tahmini yapan bir ağ ya da gölgelendirmeden şekil çıkaran
+(fotometrik) bir oturtma.
