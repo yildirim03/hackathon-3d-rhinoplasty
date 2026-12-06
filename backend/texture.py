@@ -34,6 +34,7 @@ NOSTRIL_TOP = 0.012  # delik boşluğu uç seviyesinin bu kadar üstüne çıkar
 # Alt yüz parlaklığı burnun ışık alan teninin parlaklığına doğru kaldırılır (renk tonu korunur).
 UNDER_LIFT = 0.85  # 0: kapalı, 1: tam eşitle
 UNDER_GAIN_MAX = 2.5
+UNDER_HUE = 0.8  # kaldırılan alt yüzde tonun ışık alan burun tenine çekilme oranı (0: eski davranış)
 PROFILE_NOSE_DOM = 0.78   # profil baskınken ön/çapraz ağırlıklarının düşürülme oranı
 PROFILE_SIDE_EYE_MM = 30.0  # göz küresine bu uzaklığın içinde profil yan dokusu kullanılmaz (+10 mm geçiş)
 PROFILE_SIDE_NX = 0.55    # yüzey normalinin yana bakma eşiği: üstünde profil fotoğrafı yan yüz/kulak dokusuna katılır
@@ -1039,9 +1040,16 @@ def bake(verts, faces, cams, images, uv, masks=None, hair_color=None, hair_palet
         lum = out[valid] @ np.array([0.2126, 0.7152, 0.0722], np.float32)
         ref = float(np.median(lum[lw > 0.9]))
         gain = np.clip(ref / np.maximum(lum, 1e-4), 1.0, UNDER_GAIN_MAX)
-        g = np.ones(valid.shape, np.float32)
-        g[valid] = 1.0 + (gain - 1.0) * np.clip(uw, 0.0, 1.0) * UNDER_LIFT
-        out = out * g[..., None]
+        u = np.clip(uw, 0.0, 1.0) * UNDER_LIFT
+        g = 1.0 + (gain - 1.0) * u
+        cur = out[valid]
+        lifted = cur * g[:, None]
+        # Gölgedeki ten fotoğrafta kırmızıya kayık; yalnız çarpmak bu tonu büyütüp burun deliği çevresinde
+        # doymuş kırmızı hale bırakıyordu. Ton ışık alan burun teninden alınır, parlaklık ayrıntısı korunur.
+        lit_col = np.median(cur[lw > 0.9], 0)
+        hue = lit_col[None, :] * ((lum * g) / max(ref, 1e-4))[:, None]
+        k = (u * UNDER_HUE)[:, None]
+        out[valid] = (1.0 - k) * lifted + k * hue
 
     nw = reg["nostril_w"]
     if nw.max() > 0:
